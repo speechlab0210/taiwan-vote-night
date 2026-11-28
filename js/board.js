@@ -14,12 +14,14 @@ export function makeBoard(env) {
   const named = c => !!c[1];
 
   function normalize(def, insets) {
+    const year = (def.date || '2026').slice(0, 4);
     const ds = {
-      id: '2026-' + def.type, kind: 'board', type: def.type, def, title: def.title, final: false, insets,
+      id: year + '-' + def.type, year, kind: 'board', type: def.type, def, title: def.title, final: false, insets,
       multi: !!def.multi, office: def.office, unit: def.unit, status: 'prior', updated: null, warn: [], hist: [],
       frames: [], steps: 1, totalStations: 0, mismatch: false,
       raw: { title: def.title, date: def.date, status: 'prior', notes: [],
         source: { name: '中央選舉委員會 計票資訊查詢網站', url: 'https://vote.cec.gov.tw/', license: '政府資料開放授權條款－第1版',
+          ...(year === '2022' ? def.source || {} : {}),
           map: def.type === 'village' ? '村里位置：2022 年同名村里的位置（內政部國土測繪中心村里界圖），找不到同名的放在所屬鄉鎮市區中心附近'
             : '位置：2022 年該鄉鎮市區各村里以票數加權的中心（村里界圖來自內政部國土測繪中心）' } },
     };
@@ -52,16 +54,17 @@ export function makeBoard(env) {
   function applyLive(ds, live) {
     if (live && live.ver && live.ver !== ds.def.ver) { ds.mismatch = true; live = null; } else if (live) ds.mismatch = false;
     // nothing of the real count is shown before the polls close (test files are flagged "simulated")
-    if (live && !live.simulated && Date.now() < Date.parse('2026-11-28T16:00:00+08:00')) live = { ...live, status: 'prior', r: [], el: {}, seats: {} };
+    if (live && ds.year === '2026' && !live.simulated && Date.now() < Date.parse('2026-11-28T16:00:00+08:00')) live = { ...live, status: 'prior', r: [], el: {}, seats: {} };
+    if (live) ds.final = !!live.final;
     if (live) {
       ds.status = live.status || 'prior'; ds.updated = live.updated || null; ds.warn = live.warn || []; ds.hist = live.hist || [];
       ds.raw.status = ds.status; ds.raw.simulated = !!live.simulated; ds.raw.updated = ds.updated;
     }
-    const rows = (live && live.r) || [], el = (live && live.el) || {}, seats = (live && live.seats) || {};
+    const rows = (live && live.r) || [], el = (live && live.el) || {}, seats = (live && live.seats) || {}, pend = (live && live.pend) || {};
     for (const r of ds.races) {
       if (!live && r.row) continue;                 // a failed refresh keeps the numbers already shown
       const row = rows[r.i] || null;
-      r.row = row; r.el = el[r.i] || null; r.seats = seats[r.i] || 0;
+      r.row = row; r.el = el[r.i] || null; r.seats = seats[r.i] || 0; r.pend = pend[r.i] || null;
       if (!row) { r.v = null; r.tot = 0; r.done = 0; r.total = 0; r.lead = -1; r.leadParty = -1; r.margin = 0; continue; }
       const v = row.slice(2);
       let tot = 0; for (const x of v) tot += x || 0;
@@ -131,13 +134,14 @@ export function makeBoard(env) {
   }
   function statusText(ds, a) {
     if (!a.withData) return ds.status === 'prior' ? '還沒開始開票' : '還沒有票開出來';
+    if (ds.final) return `最終結果・${fmt(a.n)} 個${ds.unit}`;
     if (a.done === a.n) return `票已開完・${fmt(a.n)} 個${ds.unit}`;
     return `開票中・${fmt(a.n)} 個${ds.unit}，${fmt(a.withData)} 個已有票數，${fmt(a.done)} 個開完`;
   }
   function raceStatus(r) {
     if (!r.row) return ['還沒取得', ''];
     if (!r.tot) return ['尚未開出', ''];
-    if (r.total > 0 && r.done >= r.total) return ['已開完', 'done'];
+    if (r.total > 0 && r.done >= r.total) return [S.ds && S.ds.final ? '' : '已開完', 'done'];
     return [r.total ? `已開 ${fmt(r.done)}／${fmt(r.total)} 所` : '開票中', 'run'];
   }
   // level 2 = with county, 1 = inside a county, 0 = inside a township list (shortest)
@@ -160,13 +164,16 @@ export function makeBoard(env) {
     const v = r.v || r.c.map(() => 0), seats = ds.multi ? r.seats : 0;
     const rows = r.order.map((k, pos) => {
       const c = r.c[k];
-      const cut = seats && pos === seats && r.order.length > seats ? `<tr class="cut"><td colspan="3">以上 ${seats} 位目前排在應選名額（${seats} 席）以內</td></tr>` : '';
-      return `${cut}<tr><td><span class="dot" style="background:${pcolor(ds, c[2])}"></span>${esc(c[1])}${r.el && r.el.includes(k) ? '<span class="tag">當選</span>' : ''}<div class="pty">${c[0]} 號・${esc(ds.parties[c[2]] ? ds.parties[c[2]].name : '')}</div></td><td class="v">${r.row ? fmt(v[k]) : '—'}</td><td class="p">${r.tot ? pct1(v[k], r.tot) + '%' : ''}</td></tr>`;
+      const cut = seats && !r.el && pos === seats && r.order.length > seats ? `<tr class="cut"><td colspan="3">以上 ${seats} 位目前排在應選名額（${seats} 席）以內</td></tr>` : '';
+      return `${cut}<tr><td><span class="dot" style="background:${pcolor(ds, c[2])}"></span>${esc(c[1])}${r.el && r.el.includes(k) ? '<span class="tag">當選</span>' : ''}${r.pend && r.pend.includes(k) ? '<span class="tag tie">同票</span>' : ''}<div class="pty">${c[0]} 號・${esc(ds.parties[c[2]] ? ds.parties[c[2]].name : '')}</div></td><td class="v">${r.row ? fmt(v[k]) : '—'}</td><td class="p">${r.tot ? pct1(v[k], r.tot) + '%' : ''}</td></tr>`;
     }).join('');
     const notes = [];
-    if (r.tot > 0 && !ds.multi && r.order.length > 1) notes.push(r.tie ? '前兩名目前同票。' : `第一名目前多 ${fmt(r.margin)} 票（${pct1(r.margin, r.tot)} 個百分點）。`);
-    if (ds.multi && seats) notes.push('排在名額內不等於當選：婦女保障名額等規定會影響名單。');
-    if (r.total > 0 && r.done >= r.total && !r.el) notes.push('票開完不等於當選，當選名單以中選會公告為準。');
+    const nowWord = ds.final ? '' : '目前';
+    if (r.pend) notes.push(`有 ${r.pend.length} 位候選人同票，資料庫裡沒有標出其中誰當選（同票依法抽籤決定）。`);
+    else if (r.tot > 0 && !ds.multi && r.order.length > 1) notes.push(r.tie ? `前兩名${nowWord}同票${ds.final && !r.el ? '，資料庫裡沒有標出當選人（同票依法抽籤決定）' : ''}。` : `第一名${nowWord}多 ${fmt(r.margin)} 票（${pct1(r.margin, r.tot)} 個百分點）。`);
+    if (ds.multi && seats && r.el) notes.push(`應選 ${seats} 席。當選註記照中選會的資料；有婦女保障名額等規定，所以不一定是票數最高的 ${seats} 位。`);
+    else if (ds.multi && seats) notes.push('排在名額內不等於當選：婦女保障名額等規定會影響名單。');
+    if (r.total > 0 && r.done >= r.total && !r.el && !r.pend) notes.push('票開完不等於當選，當選名單以中選會公告為準。');
     if (r.c.length > r.order.length) notes.push('這個選舉有號次從缺（候選人登記後退出），不列在表裡。');
     return `<table class="cands">${rows}</table>${notes.length ? `<div class="meta">${notes.join('')}</div>` : ''}`;
   }
@@ -176,7 +183,7 @@ export function makeBoard(env) {
   }
   function townBlock(ds, t) {
     const a = t.agg, open = UI.openTowns.has(t.i);
-    const cap = a.withData ? `${fmt(a.withData)}／${fmt(a.n)} 個已有票數` : '還沒有票';
+    const cap = ds.final ? `${fmt(a.n)} 個${ds.unit}` : a.withData ? `${fmt(a.withData)}／${fmt(a.n)} 個已有票數` : '還沒有票';
     return `<details class="town" data-t="${t.i}" ${open ? 'open' : ''}><summary><span class="rn">${esc(t.name)}</span><span class="tbar">${barHtml(ds, a)}</span><span class="st">${cap}</span></summary><div class="tbody">${open ? t.races.map(i => raceBlock(ds, ds.races[i], 0)).join('') : ''}</div></details>`;
   }
   const grouped = ds => ds.type === 'village' || ds.type === 'rep';
@@ -212,10 +219,10 @@ export function makeBoard(env) {
     else if (g) list = (focus ? `<div class="focus">${raceBlock(ds, focus, 1)}</div>` : '') + (grouped(ds) ? g.towns.filter(ti => ds.towns[ti].races.length).map(ti => townBlock(ds, ds.towns[ti])).join('') : g.races.map(i => raceBlock(ds, ds.races[i], 1)).join(''));
     else list = (focus ? `<div class="focus">${raceBlock(ds, focus, 2)}</div>` : '') + `<div class="meta">點地圖上的縣市，或上面那一排縣市，看裡面每一個${esc(ds.unit)}。</div>`;
     const bar = barHtml(ds, a);
-    const upd = ds.updated ? `最後取得 ${ds.updated.slice(11, 16)}。` : '';
-    const slow = ds.type === 'village' ? '村里長有 7,781 個，為了不給中選會網站添負擔，每個村里隔一個多小時才重新取一次，所以會比官方網站慢。' : '';
+    const upd = ds.final ? `${ds.year} 年的最終結果，來自中選會選舉資料庫。` : ds.updated ? `最後取得 ${ds.updated.slice(11, 16)}。` : '';
+    const slow = ds.type === 'village' && !ds.final ? '村里長有 7,781 個，為了不給中選會網站添負擔，每個村里隔一個多小時才重新取一次，所以會比官方網站慢。' : '';
     return `<button class="x" aria-label="關閉">×</button>
-      <h2>${esc(g ? g.name : '全國')} <small>${esc(ds.office)}・2026</small></h2>
+      <h2>${esc(g ? g.name : '全國')} <small>${esc(ds.office)}・${esc(ds.year)}</small></h2>
       <span class="status ${a.withData && a.done === a.n ? 'done' : ''}">${statusText(ds, a)}</span>
       ${bar ? `<div class="pbar">${bar}</div>` : ''}${partyLine(ds, a)}
       <input class="bq" type="search" inputmode="search" autocomplete="off" placeholder="找${ds.type === 'council' ? '選舉區、鄉鎮市區' : ds.type === 'township' ? '鄉鎮市區' : '鄉鎮市區、' + esc(ds.unit)}或候選人" value="${esc(UI.q)}" aria-label="搜尋">
@@ -267,12 +274,14 @@ export function makeBoard(env) {
   // ---------- top of the page ----------
   function renderUI(ds) {
     const a = ds.agg, sum = $('#summary');
-    sum.innerHTML = ds.status === 'prior' || !a.withData ? '' : `已開出 <b>${fmt(a.votes)}</b> 票・${fmt(a.n)} 個${esc(ds.unit)}中 ${fmt(a.withData)} 個有票、${fmt(a.done)} 個開完`;
-    $('#clock').textContent = ds.updated && ds.status !== 'prior' ? '最新一次取得 ' + ds.updated.slice(11, 16) : '';
+    sum.innerHTML = ds.status === 'prior' || !a.withData ? '' : ds.final ? `有效票 <b>${fmt(a.votes)}</b> 票・${fmt(a.n)} 個${esc(ds.unit)}`
+      : `已開出 <b>${fmt(a.votes)}</b> 票・${fmt(a.n)} 個${esc(ds.unit)}中 ${fmt(a.withData)} 個有票、${fmt(a.done)} 個開完`;
+    $('#clock').textContent = ds.final ? '最終結果' : ds.updated && ds.status !== 'prior' ? '最新一次取得 ' + ds.updated.slice(11, 16) : '';
     const ml = $('#modeline');
     const stale = ds.status === 'counting' && ds.updated && Date.now() - Date.parse(ds.updated) > 20 * 60000;
-    ml.className = 'live';
-    ml.textContent = ds.raw.simulated ? '模擬測試資料｜不是真的開票數字'
+    ml.className = ds.final ? '' : 'live';
+    ml.textContent = ds.final ? `${ds.year} 年最終結果｜票數與當選註記是中選會選舉資料庫公布的。這一類沒有回放動畫`
+      : ds.raw.simulated ? '模擬測試資料｜不是真的開票數字'
       : ds.status === 'prior' ? (Date.now() >= Date.parse('2026-11-28T16:00:00+08:00') ? `2026｜${ds.office}的票數還沒接上。這裡不放預測，也不放民調` : '2026｜還沒開始開票。這裡不放預測，也不放民調')
       : ds.status === 'done' ? `2026 ${ds.office}選舉｜全部開完。數字是向中選會網站取得的，當選名單以中選會公告為準`
       : stale ? `注意｜資料從 ${ds.updated.slice(11, 16)} 之後沒有更新，最新票數請看中選會網站`
@@ -288,7 +297,7 @@ export function makeBoard(env) {
       const el = box.children[i], ag = g.agg;
       el.setAttribute('aria-pressed', String(S.sel === i));
       el.querySelector('.rope').innerHTML = ds.status === 'prior' ? '' : barHtml(ds, ag);
-      el.querySelector('.m').textContent = ds.status === 'prior' ? `${fmt(ag.n)} 個${ds.unit}` : !ag.withData ? '尚未開出' : ag.done === ag.n ? `${fmt(ag.n)} 個都開完` : `有票 ${fmt(ag.withData)}／${fmt(ag.n)}`;
+      el.querySelector('.m').textContent = ds.status === 'prior' || ds.final ? `${fmt(ag.n)} 個${ds.unit}` : !ag.withData ? '尚未開出' : ag.done === ag.n ? `${fmt(ag.n)} 個都開完` : `有票 ${fmt(ag.withData)}／${fmt(ag.n)}`;
     });
     renderCard(ds);
   }
@@ -318,18 +327,18 @@ export function makeBoard(env) {
       const done = ok.filter(r => r.done >= r.total), live = ok.filter(r => r.done < r.total);
       const closest = arr => arr.slice().sort((a, b) => a.margin / a.tot - b.margin / b.tot)[0];
       const c1 = closest(done), c2 = closest(live);
-      if (c1) out.push({ race: c1.i, tag: '已開完裡差距最小', text: `${where(c1)}：前兩名${c1.tie ? '同票' : `只差 ${fmt(c1.margin)} 票`}。` });
+      if (c1) out.push({ race: c1.i, tag: ds.final ? '差距最小' : '已開完裡差距最小', text: `${where(c1)}：前兩名${c1.tie ? '同票' : `只差 ${fmt(c1.margin)} 票`}。` });
       if (c2) out.push({ race: c2.i, tag: '目前最膠著', text: `${where(c2)}：前兩名目前${c2.tie ? '同票' : `差 ${fmt(c2.margin)} 票`}，還沒開完。` });
       const big = counted.slice().sort((a, b) => b.tot - a.tot)[0];
-      if (big) out.push({ race: big.i, tag: '票數最多', text: `${where(big)}：已開出 ${fmt(big.tot)} 張有效票，是目前票數最多的${ds.unit}。` });
+      if (big) out.push({ race: big.i, tag: '票數最多', text: `${where(big)}：${ds.final ? '' : '已開出 '}${fmt(big.tot)} 張有效票，是${ds.final ? '' : '目前'}票數最多的${ds.unit}。` });
       if (ds.nSolo) out.push({ race: -1, tag: '只有一位候選人', text: `全國 ${fmt(ds.races.length)} 個${ds.unit}裡，有 ${fmt(ds.nSolo)} 個只有一位候選人登記。` });
     } else {
       let best = null;
       for (const r of counted) { const k = r.order[0]; if (!best || r.v[k] > best.v) best = { r, k, v: r.v[k] }; }
-      if (best) out.push({ race: best.r.i, tag: '目前票數最多的候選人', text: `${where(best.r)}：${best.r.c[best.k][1]}，${fmt(best.v)} 票。` });
+      if (best) out.push({ race: best.r.i, tag: ds.final ? '票數最多的候選人' : '目前票數最多的候選人', text: `${where(best.r)}：${best.r.c[best.k][1]}，${fmt(best.v)} 票。` });
       const seated = counted.filter(r => r.seats && r.order.length > r.seats && r.total > 0 && r.done / r.total >= 0.5);
       const edge = seated.map(r => ({ r, gap: r.v[r.order[r.seats - 1]] - r.v[r.order[r.seats]] })).sort((a, b) => a.gap - b.gap)[0];
-      if (edge) out.push({ race: edge.r.i, tag: '名額邊緣最接近', text: `${where(edge.r)}：第 ${edge.r.seats} 名和第 ${edge.r.seats + 1} 名目前差 ${fmt(edge.gap)} 票。` });
+      if (edge) out.push({ race: edge.r.i, tag: '名額邊緣最接近', text: `${where(edge.r)}：票數第 ${edge.r.seats} 名和第 ${edge.r.seats + 1} 名${ds.final ? '' : '目前'}差 ${fmt(edge.gap)} 票。` });
       const big = counted.slice().sort((a, b) => b.tot - a.tot)[0];
       if (big) out.push({ race: big.i, tag: '票數最多', text: `${where(big)}：已開出 ${fmt(big.tot)} 張有效票。` });
     }
@@ -348,16 +357,17 @@ export function makeBoard(env) {
     <h3>怎麼讀這張圖</h3>
     <ul><li><b>光點的面積和那個${esc(ds.unit)}開出的有效票數成正比</b>，跟土地面積無關。</li>
     <li>${ds.multi ? `一個${esc(ds.unit)}要選出好幾位${esc(ds.office)}，所以<b>顏色是那裡「各黨候選人得票加起來」最多的政黨</b>，不代表那個黨拿到最多席次。` : `<b>顏色是那裡目前最高票候選人的推薦政黨</b>，不是當選的意思。前兩名同票時是灰色。`}</li>
-    <li>上面那一排縣市的色條：${ds.multi ? '各黨候選人的得票比例。' : `各黨候選人目前最高票的${esc(ds.unit)}數；灰底是還沒有票的。`}中選會標出當選之後，改成各黨當選的數目。</li>
+    <li>上面那一排縣市的色條：${ds.final ? '各黨當選的數目（照中選會的當選註記）。' : (ds.multi ? '各黨候選人的得票比例。' : `各黨候選人目前最高票的${esc(ds.unit)}數；灰底是還沒有票的。`) + '中選會標出當選之後，改成各黨當選的數目。'}</li>
     <li>「當選」只在中選會的資料標了當選才會出現。票開完不等於當選${ds.multi ? '，排在應選名額內也不等於當選（有婦女保障名額等規定）' : ''}。</li>
-    <li>這一類只顯示最新一次取得的數字，沒有時間軸。</li></ul>
+    <li>${ds.final ? '這一類是最終結果，沒有回放動畫。' : '這一類只顯示最新一次取得的數字，沒有時間軸。'}</li></ul>
     <div class="legend-row">${sizes}<span style="color:#9aa6c4">（目前縮放下的大小）</span></div>
     <div class="legend-row">${uniq}<span><i style="width:12px;height:12px;background:${NEUTRAL}"></i>同票</span></div>
     <h3>這一份資料</h3>
     <p>${esc(ds.title)}：${fmt(ds.races.length)} 個${esc(ds.unit)}、${fmt(ds.nCands)} 位候選人。來源：<a href="${esc(ds.raw.source.url)}" target="_blank" rel="noopener">${esc(ds.raw.source.name)}</a>，${esc(ds.raw.source.license)}。${esc(ds.raw.source.map)}。</p>
-    <ul><li>票數是隔一段時間向中選會計票資訊查詢網站取得的，取得時間寫在畫面上；每一頁都先和官方候選人名單核對過號次與姓名才採用。</li>
-    <li>沒有內插，也沒有預測。還沒取得的${esc(ds.unit)}就是空的。</li>
-    ${ds.type === 'village' ? '<li>村里長有 7,781 個，為了不給中選會網站添負擔，每個村里隔一個多小時才重新取一次，會比官方網站慢。</li>' : ''}
+    <ul>${ds.final ? `<li>票數與當選註記是中選會選舉資料庫公布的最終結果。每一個${esc(ds.unit)}的候選人票數加總、候選人數、當選人數都和資料庫裡的官方合計核對過才採用。</li>`
+      : `<li>票數是隔一段時間向中選會計票資訊查詢網站取得的，取得時間寫在畫面上；每一頁都先和官方候選人名單核對過號次與姓名才採用。</li>
+    <li>沒有內插，也沒有預測。還沒取得的${esc(ds.unit)}就是空的。</li>`}
+    ${ds.type === 'village' && !ds.final ? '<li>村里長有 7,781 個，為了不給中選會網站添負擔，每個村里隔一個多小時才重新取一次，會比官方網站慢。</li>' : ''}
     ${ds.type === 'township' || ds.type === 'rep' ? '<li>直轄市的區（山地原住民區除外）和基隆、新竹、嘉義三個市的區沒有這項選舉，所以那些地方不會亮。</li>' : ''}</ul>`;
   }
 

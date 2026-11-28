@@ -702,7 +702,7 @@ function aboutHtml() {
 }
 function aboutTail() {
   return `<h3>2026 年 11 月 28 日這一天選什麼</h3>
-  <p>上面那一排可以切換：縣市長、議員、鄉鎮市區長、代表、村里長，還有全國性公民投票第 22 案。「2022 回放」只有縣市長。</p>
+  <p>上面那一排可以切換：縣市長、議員、鄉鎮市區長、代表、村里長，還有全國性公民投票第 22 案。「2022 回放」有前五種的最終結果（縣市長可以播放，其他四種沒有回放動畫），沒有公投。</p>
   <h3>這個網站不做的事</h3>
   <ul><li>不預測、不放民調。</li><li>不是官方網站。開票結果以<a href="https://vote.cec.gov.tw/" target="_blank" rel="noopener">中央選舉委員會</a>公告為準。</li></ul>
   <h3>誰做的</h3>
@@ -738,22 +738,36 @@ async function loadRef() {
       ref: { no: 22 }, source: CEC_SOURCE, notes: ['開票開始後，這裡會顯示向中選會網站取得的票數。'] };
   }
 }
-async function loadBoard(kind) {
+async function loadBoard(kind, year = '2026') {
+  if (year === '2022') {          // final results of 2022, from the Commission's election database
+    const [def, fin] = await Promise.all([getJson('data/2022/' + kind + '.json', 25000), getJson('data/2022/' + kind + '-final.json', 25000)]);
+    const old = Board.normalize(def, S.insets);
+    Board.applyLive(old, fin);
+    return old;
+  }
   const ds = Board.normalize(await getJson(CFG.defUrl + kind + '.json', 25000), S.insets);
   try { Board.applyLive(ds, await getJson(liveAllSrc(kind))); } catch (e) { /* no live file yet: the page stays in its "not started" state */ }
   return ds;
 }
-function markKinds() {
-  for (const b of document.querySelectorAll('#kinds button')) b.setAttribute('aria-pressed', String(b.dataset.k === S.kind));
+// which of the two tabs a dataset belongs to
+const yearOf = key => (key === 'demo' || /@2022$/.test(key || '') ? '2022' : '2026');
+function markKinds(year) {
+  year = year || yearOf(S.dsKey);
+  for (const b of document.querySelectorAll('#kinds button')) {
+    b.setAttribute('aria-pressed', String(b.dataset.k === S.kind));
+    b.disabled = year === '2022' && b.dataset.k === 'ref';        // the 2022 tab has no referendum page
+  }
 }
-// Switch to one kind of election of 2026 (loads its files the first time).
-async function useKind(kind) {
+// Switch to one kind of election, in the given tab (default: the tab that is open). Loads its files the first time.
+async function useKind(kind, year) {
   if (!KINDS[kind]) kind = 'mayor';
-  const key = KINDS[kind].key, before = S.kind;
-  S.kind = kind; markKinds();
+  year = year || yearOf(S.dsKey);
+  if (year === '2022' && kind === 'ref') kind = 'mayor';
+  const key = year === '2022' ? (kind === 'mayor' ? 'demo' : kind + '@2022') : KINDS[kind].key, before = S.kind;
+  S.kind = kind; markKinds(year);
   if (!S.sets[key]) {
     toast(KINDS[kind].label, '資料載入中…', 15000);
-    try { S.sets[key] = kind === 'ref' ? normalizeLive(await loadRef()) : await loadBoard(kind); }
+    try { S.sets[key] = kind === 'ref' ? normalizeLive(await loadRef()) : await loadBoard(kind, year); }
     catch (e) {
       console.error(e);
       toast('載入失敗', `${KINDS[kind].label}的資料載入失敗，請稍後再試。`);
@@ -764,6 +778,7 @@ async function useKind(kind) {
     if (S.kind !== kind) return;                    // the reader moved on while it was loading
   }
   useDataset(key);
+  if (key === 'demo') { if (!S.reduce) play(true); else { S.tau = 1; $('#slider').value = 1000; evaluate(); } }   // the mayoral replay starts playing
 }
 
 async function loadLive() {
@@ -788,8 +803,8 @@ function useDataset(key) {
   S.ds = ds; S.dsKey = key; S.sel = -1; S.storyIdx = -1; S.playing = false; setPlayIcon(); hideTip();
   $('#card')._key = ''; $('#card').hidden = true;
   $('#card').classList.remove('ref');
-  $('#tab-live').setAttribute('aria-selected', String(key !== 'demo'));
-  $('#tab-demo').setAttribute('aria-selected', String(key === 'demo'));
+  $('#tab-live').setAttribute('aria-selected', String(yearOf(key) === '2026'));
+  $('#tab-demo').setAttribute('aria-selected', String(yearOf(key) === '2022'));
   if (key === 'demo' || key === 'live') S.kind = 'mayor';
   markKinds();
   document.body.classList.toggle('board', ds.kind === 'board');
@@ -810,7 +825,7 @@ async function refreshLive() {
   if (document.hidden) return;
   await refreshFrames('live', loadLive);
   if (S.sets.ref && S.dsKey === 'ref') await refreshFrames('ref', loadRef);
-  if (S.ds && S.ds.kind === 'board') await refreshBoard(S.ds);
+  if (S.ds && S.ds.kind === 'board' && !S.ds.final) await refreshBoard(S.ds);
 }
 async function refreshBoard(ds) {
   let live;
@@ -878,7 +893,7 @@ async function main() {
   setInterval(() => { S.uiDirty = true; }, 30000);
   useDataset(want);
   layout();
-  if (want === 'live' && KINDS[q.get('e')] && q.get('e') !== 'mayor') await useKind(q.get('e'));     // ?e=ref|council|township|rep|village
+  if (KINDS[q.get('e')] && q.get('e') !== 'mayor' && !(want === 'demo' && q.get('e') === 'ref')) await useKind(q.get('e'), want === 'demo' ? '2022' : '2026');   // ?e=ref|council|township|rep|village
   if (q.has('p')) { S.tau = clamp(parseFloat(q.get('p')) || 0, 0, 1); $('#slider').value = Math.round(S.tau * 1000); evaluate(); }
   if (q.has('race')) { const i = S.ds.regions.findIndex(r => r.code === q.get('race')); if (i >= 0) select(i, true); }
   const auto = q.get('autoplay') !== '0' && !q.has('p') && S.ds.kind === 'reveal' && !S.reduce;
@@ -945,12 +960,12 @@ $('#btn-home').addEventListener('click', () => { Board.ui.natClosed = false; sel
 const openAbout = () => { $('#about-body').innerHTML = aboutHtml(); $('#about').showModal(); };
 $('#btn-about').addEventListener('click', openAbout);
 $('#btn-legend').addEventListener('click', openAbout);
-$('#tab-live').addEventListener('click', () => useKind(S.kind));
+$('#tab-live').addEventListener('click', () => useKind(S.kind, '2026'));
 $('#kinds').addEventListener('click', e => {
   const b = e.target.closest('button[data-k]');
-  if (b && !(S.dsKey === 'demo' && b.dataset.k === 'mayor')) useKind(b.dataset.k);      // the 2022 replay is already the mayors
+  if (b && !b.disabled && !(S.dsKey === 'demo' && b.dataset.k === 'mayor')) useKind(b.dataset.k);      // stays in the tab that is open
 });
-$('#tab-demo').addEventListener('click', () => { useDataset('demo'); if (!S.reduce) play(true); else { S.tau = 1; $('#slider').value = 1000; evaluate(); } });
+$('#tab-demo').addEventListener('click', () => useKind(S.kind, '2022'));
 $('#chips').addEventListener('click', e => { const b = e.target.closest('.chip'); if (b) select(+b.dataset.i === S.sel ? -1 : +b.dataset.i, true); });
 window.addEventListener('resize', layout);
 if (window.ResizeObserver) { const ro = new ResizeObserver(() => layout()); ro.observe($('#top')); ro.observe($('#dock')); }
