@@ -210,7 +210,11 @@ export function makeBoard(env) {
       : '投票到下午 4 點為止。開票開始、而且確認官方資料可以取用之後，這裡才會出現票數。'}<br>這個網站不做預測，也不放民調。</div>`;
   }
 
-  function cardHtml(ds) {
+  // The card is drawn in two layers. The frame (close button, search box, empty containers) is built once per
+  // page and county; everything that changes — the heading, the list, the footnote — is filled in afterwards.
+  // The search box must never be rebuilt while someone is typing in it: a phone's zhuyin keyboard (any input
+  // method, in fact) loses the syllable it is composing when the <input> it is typing into is replaced.
+  function cardParts(ds) {
     const g = S.sel >= 0 ? ds.groups[S.sel] : null, a = g ? g.agg : ds.agg;
     const scope = g ? g.races : ds.races.map(r => r.i);
     const found = searchRaces(ds, UI.q, scope);
@@ -222,13 +226,62 @@ export function makeBoard(env) {
     const bar = barHtml(ds, a);
     const upd = ds.final ? `${ds.year} 年的最終結果，來自中選會選舉資料庫。` : ds.updated ? `最後取得 ${ds.updated.slice(11, 16)}。` : '';
     const slow = ds.type === 'village' && !ds.final ? `村里長有 ${fmt(ds.races.length)} 個，為了不給中選會網站添負擔，不是每一頁都一直重取：先看各鄉鎮市區的選舉概況頁，哪個村里有新票才去取那一頁，所以會比官方網站慢。` : '';
-    return `<button class="x" aria-label="關閉">×</button>
-      <h2>${esc(g ? g.name : '全國')} <small>${esc(ds.office)}・${esc(ds.year)}</small></h2>
+    return {
+      head: `<h2>${esc(g ? g.name : '全國')} <small>${esc(ds.office)}・${esc(ds.year)}</small></h2>
       <span class="status ${a.withData && a.done === a.n ? 'done' : ''}">${statusText(ds, a)}</span>
-      ${bar ? `<div class="pbar">${bar}</div>` : ''}${partyLine(ds, a)}
-      <input class="bq" type="search" inputmode="search" autocomplete="off" placeholder="找${ds.type === 'council' ? '選舉區、鄉鎮市區' : ds.type === 'township' ? '鄉鎮市區' : '鄉鎮市區、' + esc(ds.unit)}或候選人" value="${esc(UI.q)}" aria-label="搜尋">
-      <div class="rlist">${list}</div>
-      <div class="meta">${upd}${slow}${ds.warn.map(esc).join('')}</div>`;
+      ${bar ? `<div class="pbar">${bar}</div>` : ''}${partyLine(ds, a)}`,
+      list,
+      meta: `${upd}${slow}${ds.warn.map(esc).join('')}`,
+    };
+  }
+
+  function frameHtml(ds) {
+    const what = ds.type === 'council' ? '選舉區、鄉鎮市區' : ds.type === 'township' ? '鄉鎮市區' : '鄉鎮市區、' + ds.unit;
+    return `<button class="x" aria-label="關閉">×</button>
+      <div class="chead"></div>
+      <input class="bq" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="${esc('找' + what + '或候選人')}" aria-label="搜尋">
+      <div class="rlist"></div>
+      <div class="meta cmeta"></div>`;
+  }
+
+  // While the search box has the focus on a phone, the on-screen keyboard covers the lower half of the screen,
+  // which is where the card normally sits. The card moves to the top of what is still visible for that time.
+  function fitTyping() {
+    const card = $('#card'), vv = window.visualViewport;
+    if (!card.classList.contains('typing')) return;
+    card.style.setProperty('--vv-h', Math.round(vv ? vv.height : window.innerHeight) + 'px');
+    card.style.setProperty('--vv-top', Math.round(vv ? vv.offsetTop : 0) + 'px');
+  }
+  function setTyping(on) {
+    const card = $('#card');
+    if (card.classList.contains('typing') === on) return;
+    card.classList.toggle('typing', on);
+    fitTyping();
+  }
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', fitTyping);
+    window.visualViewport.addEventListener('scroll', fitTyping);
+  }
+  // another page (mayors, the referendum) draws its own card into the same element: the search states go with the box
+  new MutationObserver(() => { const card = $('#card'); if (!card.querySelector('.bq')) card.classList.remove('typing', 'searching'); }).observe($('#card'), { childList: true });
+
+  function wireSearch(input) {
+    let composing = false;
+    const push = () => { if (UI.q !== input.value) { UI.q = input.value; S.uiDirty = true; } };
+    // a syllable that is still being composed (ㄉ, ㄉㄚ, ㄉㄚˋ …) is not searched for; the chosen character is
+    input.addEventListener('compositionstart', () => { composing = true; });
+    input.addEventListener('compositionend', () => { composing = false; push(); });
+    input.addEventListener('input', e => { if (!composing && !e.isComposing) push(); });
+    input.addEventListener('change', push);
+    input.addEventListener('search', push);             // the field's own clear button, and the keyboard's search key
+    input.addEventListener('keydown', e => {
+      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+      push();
+      if (window.matchMedia && window.matchMedia('(pointer:coarse)').matches) input.blur();      // on a touch screen: put the keyboard away so the results show
+    });
+    input.addEventListener('focus', () => setTyping(true));
+    // the keyboard is on its way out; wait until a tap on a result has landed before the card moves back down
+    input.addEventListener('blur', () => { composing = false; push(); setTimeout(() => { if (document.activeElement !== input) setTyping(false); }, 250); });
   }
 
   function renderCard(ds) {
@@ -236,23 +289,35 @@ export function makeBoard(env) {
     if (ds.status === 'prior' || ds.mismatch) {
       const key = 'b-empty:' + ds.id + ds.mismatch + (Date.now() >= Date.parse('2026-11-28T16:00:00+08:00'));
       if (card._key !== key) {
-        card._key = key; card.hidden = false;
+        card._key = key; card.hidden = false; setTyping(false);
         card.innerHTML = ds.mismatch ? '<div class="empty"><b>資料版本對不上</b>這一頁的候選人名單和票數檔不是同一版，請重新整理網頁。</div>' : emptyCard(ds);
       }
       return;
     }
-    if (S.sel < 0 && UI.natClosed && UI.focus < 0) { card.hidden = true; card._key = ''; return; }
+    if (S.sel < 0 && UI.natClosed && UI.focus < 0) { card.hidden = true; card._key = ''; setTyping(false); return; }
     const key = ['b', ds.id, S.sel, ds.updated, UI.q, UI.focus].join(':');
     if (card._key === key) return;
-    const hadFocus = document.activeElement && document.activeElement.classList.contains('bq');
-    const pos = hadFocus ? document.activeElement.selectionStart : 0, sameScope = card._scope === ds.id + ':' + S.sel, top = card.scrollTop;
-    card._key = key; card._scope = ds.id + ':' + S.sel; card.hidden = false;
-    card.innerHTML = cardHtml(ds);
-    card.querySelector('.x').onclick = () => { UI.focus = -1; UI.q = ''; if (S.sel >= 0) select(-1, true); else { UI.natClosed = true; S.uiDirty = true; } };
-    const input = card.querySelector('.bq');
-    input.oninput = () => { UI.q = input.value; S.uiDirty = true; };
-    if (hadFocus) { input.focus(); try { input.setSelectionRange(pos, pos); } catch (e) { /* not supported for type=search everywhere */ } }
-    card.scrollTop = sameScope ? top : 0;
+    const scope = ds.id + ':' + S.sel, top = card.scrollTop;
+    let input = card.querySelector('.bq');
+    const fresh = card._scope !== scope || !input || !card.querySelector('.chead');
+    card._key = key; card.hidden = false;
+    if (fresh) {
+      const typing = !!input && document.activeElement === input;
+      card._scope = scope;
+      card.innerHTML = frameHtml(ds);
+      card.querySelector('.x').onclick = () => { UI.focus = -1; UI.q = ''; setTyping(false); if (S.sel >= 0) select(-1, true); else { UI.natClosed = true; S.uiDirty = true; } };
+      input = card.querySelector('.bq');
+      input.value = UI.q;
+      wireSearch(input);
+      if (typing) input.focus(); else setTyping(false);
+    }
+    const parts = cardParts(ds);
+    card.querySelector('.chead').innerHTML = parts.head;
+    card.querySelector('.rlist').innerHTML = parts.list;
+    card.querySelector('.cmeta').innerHTML = parts.meta;
+    if (document.activeElement !== input && input.value !== UI.q) input.value = UI.q;      // the query was cleared from somewhere else
+    card.classList.toggle('searching', !!UI.q.trim());
+    card.scrollTop = fresh ? 0 : top;
     if (UI.focus >= 0 && !UI.q && card._focusShown !== UI.focus) { card._focusShown = UI.focus; card.scrollTop = 0; }
   }
 

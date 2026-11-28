@@ -108,6 +108,16 @@ details.more h4{margin:10px 0 4px;font-size:13px;color:var(--dim);font-weight:60
 .plist .dim,.who.dim{color:var(--dim)}
 .bq{width:100%;border:1px solid var(--line);background:rgba(255,255,255,.07);color:var(--ink);border-radius:10px;padding:8px 10px;font:inherit;font-size:14px;margin:2px 0 6px}
 .bq::placeholder{color:var(--dim)}
+/* below 16px an iPhone zooms the whole page in when the box is tapped */
+@media (pointer:coarse),(max-width:699px){.bq{font-size:16px}}
+/* typing on a phone: the keyboard covers the lower half of the screen, so the card moves to the top of what is
+   still visible (board.js sets --vv-h / --vv-top from the visual viewport) and drops the lines it can spare */
+@media (max-width:1179px){
+  #card.typing{top:calc(var(--vv-top,0px) + 8px);bottom:auto;max-height:calc(var(--vv-h,100dvh) - 16px);z-index:12}
+  #card.typing .pbar,#card.typing .plist,#card.typing .cmeta{display:none}
+}
+/* a search is on: on a phone the totals above the box make room for the results */
+@media (max-width:699px){#card.searching .pbar,#card.searching .plist{display:none}}
 .rlist{font-size:13.5px}
 details.race,details.town{border-top:1px solid rgba(150,170,230,.14)}
 details.race>summary,details.town>summary{cursor:pointer;padding:6px 0;display:grid;grid-template-columns:1fr auto;gap:2px 8px;align-items:baseline;list-style:none}
