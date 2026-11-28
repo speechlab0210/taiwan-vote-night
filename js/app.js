@@ -440,7 +440,7 @@ function renderUI() {
       : !ds.frames.length ? (Date.now() >= Date.parse('2026-11-28T16:00:00+08:00') ? '2026｜票數還沒接上。這裡不放預測，也不放民調' : '2026｜還沒開始開票。這裡不放預測，也不放民調')
       : ds.final || ds.raw.status === 'done' ? '2026 開票實錄｜每一格都是當晚實際向中選會網站取得的數字，可以拖時間軸回放'
       : stale ? `注意｜資料從 ${ds.updated.slice(11, 16)} 之後沒有更新，最新票數請看中選會網站`
-      : `即時｜每隔幾分鐘向中選會網站取一次資料${ds.updated ? '，最後取得 ' + ds.updated.slice(11, 19) : ''}`;
+      : `即時｜每隔幾分鐘向中選會網站取一次資料${ds.updated ? '，最後取得 ' + ds.updated.slice(11, 19) : ''}${ds.raw.sourceTime ? '（中選會資料時間 ' + ds.raw.sourceTime.slice(-5) + '）' : ''}`;
     ml.classList.toggle('warn', !!stale || !!ds.raw.simulated);
   } else {
     $('#clock').textContent = S.tau >= 0.9995 ? '最終結果' : `示範 ${Math.round(S.tau * 100)}%`;
