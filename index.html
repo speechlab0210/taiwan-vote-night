@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>開票夜景｜看台灣一村一里亮起來</title>
-<meta name="description" content="把台灣選舉開票畫成一張夜景：每個光點是一個村里，光點面積等於開出的票數，顏色是當地最高票候選人的政黨。可以拖時間軸回放。非官方呈現，資料來源為中央選舉委員會。">
+<meta name="description" content="把台灣選舉開票畫成一張夜景：光點面積等於開出的票數，顏色是當地最高票候選人的政黨。2026 年 11 月 28 日的縣市長、議員、鄉鎮市區長、代表、村里長與全國性公民投票都看得到。非官方呈現，資料來源為中央選舉委員會。">
 <meta name="theme-color" content="#05070d">
 <meta property="og:title" content="開票夜景｜看台灣一村一里亮起來">
-<meta property="og:description" content="每個光點是一個村里，面積等於票數。拖時間軸，看台灣亮起來。非官方呈現，資料來源：中央選舉委員會。">
+<meta property="og:description" content="光點面積等於票數，看台灣亮起來。縣市長、議員、鄉鎮市區長、代表、村里長、公投都有。非官方呈現，資料來源：中央選舉委員會。">
 <meta property="og:type" content="website">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2305070d'/%3E%3Ccircle cx='24' cy='26' r='9' fill='%234f8cff'/%3E%3Ccircle cx='40' cy='38' r='12' fill='%2334d17a'/%3E%3Ccircle cx='44' cy='18' r='4' fill='%23e4e4e7'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="css/style.css">
@@ -24,13 +24,21 @@
     </div>
     <button id="btn-about" class="icon" aria-label="說明與資料來源">i</button>
   </div>
+  <nav id="kinds" aria-label="選舉類別">
+    <button data-k="mayor" aria-pressed="true">縣市長</button>
+    <button data-k="council" aria-pressed="false">議員</button>
+    <button data-k="township" aria-pressed="false">鄉鎮市區長</button>
+    <button data-k="rep" aria-pressed="false">代表</button>
+    <button data-k="village" aria-pressed="false">村里長</button>
+    <button data-k="ref" aria-pressed="false">公投</button>
+  </nav>
   <div id="summary" aria-live="polite"></div>
-  <div id="chips" aria-label="各縣市目前前兩名的差距"></div>
+  <div id="chips" aria-label="各縣市目前的開票情形"></div>
 </header>
 
 <div id="toast" role="status" aria-live="polite" hidden></div>
 <div id="tip" hidden></div>
-<div id="splash"><div><b>開票夜景</b><span>每一個光點，是一個村里開出來的票</span></div></div>
+<div id="splash"><div><b>開票夜景</b><span>每一個光點，是一個地方開出來的票</span></div></div>
 
 <section id="card" hidden aria-live="polite"></section>
 

@@ -22,6 +22,10 @@ h1{font-size:19px;letter-spacing:.06em;margin:0;display:flex;align-items:center;
 .seg button{border:0;background:transparent;padding:6px 11px;border-radius:999px;font-size:13.5px;color:var(--dim);white-space:nowrap}
 .seg button[aria-selected="true"]{background:#e9eeff;color:#0b1020;font-weight:700}
 button.icon{width:32px;height:32px;border-radius:50%;border:1px solid var(--line);background:rgba(255,255,255,.07);font-weight:700;font-style:italic;font-family:Georgia,serif}
+#kinds{display:flex;gap:6px;overflow-x:auto;margin:7px 0 0;padding:1px 1px 2px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+#kinds::-webkit-scrollbar{display:none}
+#kinds button{flex:0 0 auto;border:1px solid var(--line);background:rgba(255,255,255,.06);border-radius:999px;padding:5px 12px;font-size:13.5px;color:var(--dim);white-space:nowrap}
+#kinds button[aria-pressed="true"]{background:rgba(233,238,255,.16);border-color:#e9eeff;color:#fff;font-weight:700}
 #summary{margin:6px 2px 4px;font-size:13.5px;color:var(--dim);min-height:20px;font-variant-numeric:tabular-nums}
 #summary b{color:var(--ink);font-size:16px}
 #chips{display:flex;gap:6px;overflow-x:auto;padding:2px 2px 8px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
@@ -94,6 +98,47 @@ details.more h4{margin:10px 0 4px;font-size:13px;color:var(--dim);font-weight:60
 .trow .bar2 span{display:block;height:100%}
 .trow .d{text-align:right;color:var(--dim);font-size:12px;white-space:nowrap}
 
+/* elections with many races per county (js/board.js) */
+.chip.board .rope::after{display:none}
+.pbar{height:10px;border-radius:5px;display:flex;overflow:hidden;background:rgba(255,255,255,.1);margin:4px 0 6px}
+.pbar span,.tbar span{display:block;height:100%}
+.plist{display:flex;flex-wrap:wrap;gap:3px 12px;font-size:12.5px;color:#dbe2f8;font-variant-numeric:tabular-nums;margin-bottom:8px}
+.plist em{font-style:normal;color:var(--dim);flex-basis:100%}
+.plist i,.who i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
+.plist .dim,.who.dim{color:var(--dim)}
+.bq{width:100%;border:1px solid var(--line);background:rgba(255,255,255,.07);color:var(--ink);border-radius:10px;padding:8px 10px;font:inherit;font-size:14px;margin:2px 0 6px}
+.bq::placeholder{color:var(--dim)}
+.rlist{font-size:13.5px}
+details.race,details.town{border-top:1px solid rgba(150,170,230,.14)}
+details.race>summary,details.town>summary{cursor:pointer;padding:6px 0;display:grid;grid-template-columns:1fr auto;gap:2px 8px;align-items:baseline;list-style:none}
+details.race>summary::-webkit-details-marker,details.town>summary::-webkit-details-marker{display:none}
+details.race[open]>summary .rn::after,details.town[open]>summary .rn::after{content:" ▾";color:var(--dim);font-weight:400}
+.rn{font-weight:700}
+.rn small{font-weight:500;color:var(--dim);margin-left:6px;font-size:11.5px}
+.st{font-size:11.5px;color:#ffd9a0;white-space:nowrap}
+.st.done{color:#a7f3d0}
+.lead{grid-column:1 / -1;display:flex;flex-wrap:wrap;gap:2px 12px;color:#dbe2f8;font-variant-numeric:tabular-nums}
+.who u{text-decoration:none;color:var(--dim)}
+.who .tag{font-size:11px;border:1px solid var(--line);border-radius:6px;padding:0 5px;margin-left:5px;color:#a7f3d0;font-weight:600}
+details.town>summary{grid-template-columns:5.5em 1fr auto;align-items:center}
+.tbar{height:8px;border-radius:4px;display:flex;overflow:hidden;background:rgba(255,255,255,.1)}
+.tbody{padding-left:10px;border-left:2px solid rgba(150,170,230,.18);margin-bottom:6px}
+.rbody{padding:0 0 8px}
+tr.cut td{font-size:11.5px;color:var(--accent);border-top:1px dashed rgba(255,209,102,.6);padding:2px 4px}
+.focus{border:1px solid rgba(233,238,255,.5);border-radius:10px;padding:0 8px;margin-bottom:8px}
+.focus details.race{border-top:0}
+body.board #btn-play,body.board #slider{display:none}
+body.board #clock{text-align:left;min-width:0;color:var(--dim)}
+/* referendum */
+#card.ref .tug .names em{display:none}
+.q{font-size:14.5px;margin:6px 0 8px;color:#eef2ff}
+.q:empty{display:none}
+.gate{margin-top:10px;font-size:13.5px}
+.gate b{display:block;font-weight:600}
+.gate>span{color:#dbe2f8;font-variant-numeric:tabular-nums}
+.gbar{height:10px;border-radius:5px;background:rgba(255,255,255,.1);margin:5px 0 3px;overflow:hidden}
+.gbar span{display:block;height:100%;background:#ffb347;width:0;transition:width .25s linear}
+
 #toast{position:fixed;z-index:9;left:50%;transform:translateX(-50%);top:calc(var(--top-h,120px) + 6px);max-width:min(92vw,520px);
   background:rgba(255,246,214,.97);color:#201a05;border-radius:14px;padding:10px 14px;font-size:14.5px;box-shadow:0 8px 30px rgba(0,0,0,.5)}
 #toast b{display:block;font-size:12px;letter-spacing:.08em;color:#7a5b00;margin-bottom:2px}
@@ -123,7 +168,7 @@ dialog#about .close{position:sticky;float:right;top:0;border:0;background:transp
 
 /* ?present=1 : a clean layout for projecting or screen recording — only the map, the totals, the time axis,
    the selected county card and the source line stay on screen. */
-body.present #chips,body.present .row.btns,body.present #btn-about,body.present .seg,body.present #card .x,body.present details.more{display:none}
+body.present #chips,body.present #kinds,body.present .row.btns,body.present #btn-about,body.present .seg,body.present #card .x,body.present details.more{display:none}
 @media (min-width:900px){
   body.present.side #card{left:auto;right:28px;top:104px;bottom:auto;width:392px;transform:none;max-height:none}
   body.present.side #toast{left:auto;right:28px;top:292px;transform:none;width:392px;max-width:none}
@@ -132,7 +177,7 @@ body.present #summary{font-size:15px;margin-top:8px}
 body.present #summary b{font-size:22px}
 body.present #toast{top:92px}
 @media (min-width:700px) and (max-width:1179px){
-  #top .bar,#summary,#chips{max-width:760px;margin-left:auto;margin-right:auto}
+  #top .bar,#kinds,#summary,#chips{max-width:760px;margin-left:auto;margin-right:auto}
   #dock{left:50%;right:auto;transform:translateX(-50%);width:min(760px,100vw)}
   #card{left:50%;right:auto;transform:translateX(-50%);width:min(560px,96vw)}
 }
@@ -142,7 +187,8 @@ body.present #toast{top:92px}
   .seg{margin-left:0}
   #summary{margin-top:10px}
   #summary{font-size:12.5px;line-height:1.5}
-  #chips{position:fixed;left:18px;top:150px;bottom:16px;width:254px;flex-direction:column;overflow-y:auto;overflow-x:hidden;gap:4px;padding:0 4px 0 0;scrollbar-width:thin}
+  #kinds{flex-wrap:wrap;margin-top:10px}
+  #chips{position:fixed;left:18px;top:calc(var(--top-h,196px) + 6px);bottom:16px;width:254px;flex-direction:column;overflow-y:auto;overflow-x:hidden;gap:4px;padding:0 4px 0 0;scrollbar-width:thin}
   .chip{min-width:0;width:100%;display:grid;grid-template-columns:4.4em 1fr;grid-template-areas:"n rope" "n m";column-gap:10px;align-items:center;padding:4px 9px 5px}
   .chip .n{grid-area:n;flex-direction:column;align-items:flex-start;gap:0}
   .chip .rope{grid-area:rope;margin-top:2px}

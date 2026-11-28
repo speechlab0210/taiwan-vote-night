@@ -2,12 +2,17 @@
 // One light = one place (village or town). Light AREA is proportional to counted valid votes.
 // Colour = party of the candidate currently leading in that place.
 // Nothing here predicts anything: every number comes from the loaded dataset.
+// Elections with many races per county (councils, township mayors, representatives, village chiefs) live in board.js.
+import { makeBoard } from './board.js';
 
 const CFG = {
   demoUrl: 'data/2022.json',
   geoUrl: 'data/counties-10t.json',
   // live snapshots are pushed to a separate branch so that the page itself never needs a rebuild
   liveUrl: 'https://raw.githubusercontent.com/speechlab0210/taiwan-vote-night/live/2026.json',
+  // everything else that is voted on the same day (referendum, councils, township mayors, representatives, village chiefs)
+  liveAllUrl: 'https://raw.githubusercontent.com/speechlab0210/taiwan-vote-night/live-all/',
+  defUrl: 'data/2026/',
   bounds: { lon0: 119.25, lon1: 122.08, lat0: 21.85, lat1: 25.48 },
   R0: 0.002225,        // world units of radius per sqrt(vote)  → at fit zoom: 1 px² of light ≈ 1,000 votes on a phone
   zoomExp: 0.6,        // lights grow slower than the map when zooming in, so dense cities open up
@@ -23,7 +28,16 @@ const PARTY = {
   '親民黨': { short: '親民黨', color: '#ff9f43' },
   '無黨籍及未經政黨推薦': { short: '無黨籍', color: '#dcdce6' },
   '無': { short: '無黨籍', color: '#dcdce6' },
+  // the two sides of a referendum (deliberately not party colours)
+  '同意': { short: '同意', color: '#ffb347' },
+  '不同意': { short: '不同意', color: '#a78bfa' },
 };
+// the kinds of election held on 2026-11-28; `key` is the name of the dataset in S.sets
+const KINDS = {
+  mayor: { key: 'live', label: '縣市長' }, council: { key: 'council', label: '議員' }, township: { key: 'township', label: '鄉鎮市區長' },
+  rep: { key: 'rep', label: '代表' }, village: { key: 'village', label: '村里長' }, ref: { key: 'ref', label: '公投' },
+};
+const COUNT_START = Date.parse('2026-11-28T16:00:00+08:00');
 const OTHER_COLOR = '#c58bff';
 const partyOf = name => PARTY[name] || { short: name.length > 6 ? name.slice(0, 6) + '…' : name, color: OTHER_COLOR };
 
@@ -39,7 +53,7 @@ const rgba = (h, a) => { const [r, g, b] = hex(h); return `rgba(${r},${g},${b},$
 const mix = (h, t) => { const [r, g, b] = hex(h); const m = v => Math.round(v + (255 - v) * t); return `rgb(${m(r)},${m(g)},${m(b)})`; };
 
 const S = {
-  geo: null, ds: null, sets: {}, tau: 0, playing: false, follow: true, sel: -1,
+  geo: null, ds: null, sets: {}, kind: 'mayor', insets: {}, tau: 0, playing: false, follow: true, sel: -1,
   cam: { x: 0, y: 0, k: 1 }, kfit: 1, home: null, anim: null,
   vw: 0, vh: 0, dpr: 1, ox: 0, oy: 0, dirty: true, uiDirty: true, storyIdx: -1, lastT: 0,
   reduce: matchMedia('(prefers-reduced-motion: reduce)').matches,
@@ -51,6 +65,7 @@ window.__vn = S;   // handy for debugging from the console
 const clock = { manual: false, t: 0, now() { return this.manual ? this.t : performance.now(); } };
 const hit = document.createElement('canvas').getContext('2d');
 const sprites = new Map();
+const Board = makeBoard({ S, $, fmt, pct1, esc, clamp, proj, partyOf, OTHER_COLOR, select, flyTo, toast });
 
 function sprite(color) {
   let c = sprites.get(color);
@@ -126,15 +141,17 @@ function normalizeDemo(raw) {
   ds.lights.sort((a, b) => b.tot - a.tot);
   ds.totalStations = ds.races.reduce((s, r) => s + (r.stations || 0), 0);
   finishRaces(ds);
+  ds.regions = ds.races;
   return ds;
 }
 
 // Live / recorded dataset: frames of real snapshots. See tools/record_live.py for the writer.
 function normalizeLive(raw) {
   const insets = raw.insets || {};
-  const ds = { id: raw.id, kind: 'frames', raw, title: raw.title, final: !!raw.final, insets, status: raw.status || 'prior', updated: raw.updated };
+  const ds = { id: raw.id, kind: 'frames', raw, title: raw.title, final: !!raw.final, insets, status: raw.status || 'prior', updated: raw.updated, isRef: raw.kind === 'ref' };
   ds.races = (raw.races || []).map((r, i) => baseRace(r, i, insets));
-  ds.frames = (raw.frames || []).map(f => ({ ts: Date.parse(f.ts), label: f.ts.slice(11, 16), r: f.r, t: f.t || null }));
+  ds.regions = ds.races;
+  ds.frames = (raw.frames || []).map(f => ({ ts: Date.parse(f.ts), label: f.ts.slice(11, 16), r: f.r, t: f.t || null, n: f.n || null }));
   ds.lights = [];
   ds.races.forEach((r, ri) => (r.towns || []).forEach((t, ti) => {
     if (t.lon == null) return;
@@ -177,6 +194,7 @@ function frameIndex(ds) { return ds.frames.length ? Math.round(clamp(S.tau, 0, 1
 function evaluate() {
   const ds = S.ds;
   if (!ds) return;
+  if (ds.kind === 'board') { Board.evaluate(ds); return; }
   for (const r of ds.races) { r.cur.votes.fill(0); r.cur.done = 0; r.cur.counted = 0; }
   if (ds.kind === 'reveal') {
     const tau = S.tau;
@@ -286,7 +304,7 @@ function paint() {
   bg.addColorStop(0, '#0a1124'); bg.addColorStop(1, '#04060b');
   ctx.fillStyle = bg; ctx.fillRect(0, 0, vw, vh);
   if (!geo) return;
-  const selCode = ds && S.sel >= 0 ? ds.races[S.sel].code : null;
+  const selCode = ds && S.sel >= 0 && ds.regions[S.sel] ? ds.regions[S.sel].code : null;
   ctx.save();
   ctx.translate(S.ox, S.oy); ctx.scale(cam.k, cam.k); ctx.translate(-cam.x, -cam.y);
   for (const c of geo) { ctx.fillStyle = c.code === selCode ? 'rgba(96,128,214,0.26)' : 'rgba(34,48,92,0.38)'; ctx.fill(c.path, 'evenodd'); }
@@ -298,7 +316,7 @@ function paint() {
   // inset frames
   ctx.save(); ctx.setLineDash([4, 4]); ctx.strokeStyle = 'rgba(160,180,240,0.45)'; ctx.fillStyle = 'rgba(190,205,250,0.8)';
   ctx.font = '11px system-ui, sans-serif'; ctx.textAlign = 'center';
-  for (const r of ds.races) {
+  for (const r of ds.regions) {
     const ins = ds.insets[r.code];
     if (!ins || !r.box) continue;
     const [ax, ay] = toScreen(r.box[0], r.box[1]), [bx, by] = toScreen(r.box[2], r.box[3]), p = 12;
@@ -316,7 +334,7 @@ function paint() {
     if (L.dv < 1) continue;
     const sx = (L.x - cam.x) * cam.k + S.ox, sy = (L.y - cam.y) * cam.k + S.oy;
     if (sx < -60 || sy < -60 || sx > vw + 60 || sy > vh + 60) continue;
-    const r = Math.sqrt(L.dv) * rk, color = ds.races[L.race].colors[L.lead];
+    const r = Math.sqrt(L.dv) * rk, color = L.col || ds.races[L.race].colors[L.lead];
     if (L.flash > 0) flashes.push(sx, sy, Math.max(r, 0.9), L.flash);
     if (r >= 3.4) {
       const size = r / 0.225;   // sprite core (45% of its radius) == r
@@ -351,7 +369,7 @@ function paint() {
   // labels
   const showAll = cam.k > S.kfit * 1.55;
   ctx.font = '600 12.5px "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  for (const r of ds.races) {
+  for (const r of ds.regions) {
     if (!(showAll || r.i === S.sel)) continue;
     const [sx, sy] = toScreen(r.cx, r.cy);
     if (sx < 0 || sy < 0 || sx > vw || sy > vh) continue;
@@ -382,19 +400,29 @@ function progressText(r) {
   const ds = S.ds, c = r.cur, share = c.total ? Math.round(100 * c.done / c.total) : 0;
   if (ds.kind === 'reveal') return S.tau >= 0.9995 ? `已開完・${fmt(c.total)} 個投開票所` : `示範回放・已亮起 ${fmt(c.done)}／${fmt(c.total)} 個投開票所`;
   if (!c.total) return '開票中';
+  if (ds.isRef) return c.done >= c.total ? '票已開完' : `開票中・已完成的投票所涵蓋 ${share}% 的投票權人`;
   return c.done >= c.total ? `票已開完・${fmt(c.total)} 個投開票所` : `開票中・已開 ${fmt(c.done)}／${fmt(c.total)} 個投開票所（${share}%）`;
 }
 const isDone = r => S.ds.kind === 'reveal' ? S.tau >= 0.9995 : (r.cur.total > 0 && r.cur.done >= r.cur.total);
 
+// national row of a referendum frame
+function refNation(ds) {
+  const fi = frameIndex(ds), f = fi >= 0 ? ds.frames[fi] : null;
+  return f && f.n ? { doneEl: f.n[0], electors: f.n[1], yes: f.n[2], no: f.n[3], valid: f.n[4], invalid: f.n[5], ballots: f.n[6] } : null;
+}
+
 function renderUI() {
   const ds = S.ds;
   if (!ds) return;
+  if (ds.kind === 'board') { Board.renderUI(ds); return; }
   const live = ds.kind === 'frames';
   // summary
   let votes = 0, done = 0, total = 0;
   for (const r of ds.races) { votes += r.cur.counted; done += r.cur.done; total += r.cur.total; }
   const sum = $('#summary');
+  const nat = ds.isRef ? refNation(ds) : null;
   if (live && !ds.frames.length) sum.innerHTML = '';
+  else if (nat) sum.innerHTML = `同意 <b>${fmt(nat.yes)}</b>・不同意 <b>${fmt(nat.no)}</b> 票・已完成的投票所涵蓋 ${pct1(nat.doneEl, nat.electors)}% 的投票權人`;
   else sum.innerHTML = `${live ? '已開出' : (S.tau >= 0.9995 ? '有效票' : '已亮起')} <b>${fmt(votes)}</b> 票・${fmt(done)}／${fmt(total)} 個投開票所`;
   // clock + lines
   const ml = $('#modeline');
@@ -451,6 +479,7 @@ function buildCard(r) {
     .sort((a, b) => b.size - a.size);
   const open = S.cardOpen == null ? S.vw >= 1180 : S.cardOpen;
   card.hidden = false;
+  card.classList.toggle('ref', !!ds.isRef);
   card.innerHTML = `<button class="x" aria-label="關閉">×</button>
     <h2>${esc(r.name)} <small>${esc(r.kind)}・${esc(ds.raw.date.slice(0, 4))}</small></h2>
     <span class="status"></span>
@@ -459,8 +488,8 @@ function buildCard(r) {
       <div class="rope"><span class="ra" style="background:${r.colors[sa]}"></span><span class="rb" style="background:${sb >= 0 ? r.colors[sb] : 'transparent'}"></span><i class="mid"></i><i class="knot"></i></div>
       <div class="gap"></div>
     </div>
-    <details class="more" ${open ? 'open' : ''}><summary>全部候選人${towns.length > 1 ? '與各' + (ds.kind === 'reveal' ? '鄉鎮市區' : '鄉鎮市區') : ''}</summary>
-      <table class="cands">${order.map(i => `<tr data-i="${i}"><td><span class="dot" style="background:${r.colors[i]}"></span>${esc(r.cands[i].name)}<span class="tag" hidden>當選</span><div class="pty">${r.cands[i].no} 號・${esc(r.cands[i].party)}</div></td><td class="v"></td><td class="p"></td></tr>`).join('')}</table>
+    <details class="more" ${open ? 'open' : ''}><summary>${ds.isRef ? '各鄉鎮市區' : '全部候選人' + (towns.length > 1 ? '與各鄉鎮市區' : '')}</summary>
+      <table class="cands" ${ds.isRef ? 'hidden' : ''}>${order.map(i => `<tr data-i="${i}"><td><span class="dot" style="background:${r.colors[i]}"></span>${esc(r.cands[i].name)}<span class="tag" hidden>當選</span><div class="pty">${r.cands[i].no} 號・${esc(r.cands[i].party)}</div></td><td class="v"></td><td class="p"></td></tr>`).join('')}</table>
       ${towns.length > 1 && sb >= 0 ? `<h4>各鄉鎮市區：${esc(r.cands[sa].name)} 對 ${esc(r.cands[sb].name)}</h4>${towns.map(t => `<div class="trow"><span>${esc(t.name)}</span><span class="bar2"><span style="background:${r.colors[sa]}"></span><span style="background:${r.colors[sb]}"></span></span><span class="d"></span></div>`).join('')}` : ''}
       <div class="meta"></div>
     </details>`;
@@ -475,10 +504,47 @@ function buildCard(r) {
   };
 }
 
+function renderRefNation(ds) {
+  const card = $('#card'), n = refNation(ds), info = ds.raw.ref || {};
+  if (S.natClosed || !n) { card.hidden = true; card._key = ''; return; }
+  if (card._key !== 'refnat:' + ds.id) {
+    card._key = 'refnat:' + ds.id; card.hidden = false; card.classList.add('ref');
+    card.innerHTML = `<button class="x" aria-label="關閉">×</button>
+      <h2>全國 <small>公投第 ${esc(info.no || '')} 案・2026</small></h2>
+      <span class="status"></span>
+      <p class="q">${info.question ? '主文：' + esc(info.question) : ''}</p>
+      <div class="tug">
+        <div class="names"><span><u>同意</u><b class="va"></b></span><span><u>不同意</u><b class="vb"></b></span></div>
+        <div class="rope"><span class="ra" style="background:${partyOf('同意').color}"></span><span class="rb" style="background:${partyOf('不同意').color}"></span><i class="mid"></i><i class="knot"></i></div>
+      </div>
+      <div class="gate"><b>① 同意票要比不同意票多</b><span class="g1"></span></div>
+      <div class="gate"><b>② 同意票要達到投票權人總數的四分之一</b><div class="gbar"><span></span></div><span class="g2"></span></div>
+      <div class="meta">兩項都符合才算通過（公民投票法第 29 條）。票還沒開完之前，兩項都還會變；通過與否以中選會公告為準。點地圖上的縣市可以看各縣市。</div>`;
+    card.querySelector('.x').onclick = () => { S.natClosed = true; S.uiDirty = true; };
+  }
+  const q = s => card.querySelector(s), t2 = n.yes + n.no, pos = t2 ? 100 * n.yes / t2 : 50, need = Math.ceil(n.electors / 4), done = n.electors > 0 && n.doneEl >= n.electors;
+  const st = q('.status');
+  st.textContent = done ? '票已開完' : `開票中・已完成的投票所涵蓋 ${pct1(n.doneEl, n.electors)}% 的投票權人`; st.classList.toggle('done', done);
+  q('.va').textContent = fmt(n.yes); q('.vb').textContent = fmt(n.no);
+  q('.ra').style.width = pos + '%'; q('.rb').style.width = (100 - pos) + '%'; q('.knot').style.left = pos + '%';
+  q('.g1').textContent = !t2 ? '還沒有票開出來' : n.yes === n.no ? '目前同票' : `${done ? '' : '目前：'}${n.yes > n.no ? '同意' : '不同意'}多 ${fmt(Math.abs(n.yes - n.no))} 票（同意 ${pct1(n.yes, t2)}%）`;
+  q('.gbar span').style.width = clamp(100 * n.yes / (need || 1), 0, 100) + '%';
+  q('.g2').textContent = `門檻 ${fmt(need)} 票（投票權人 ${fmt(n.electors)} 人的四分之一）。${done ? '' : '目前'}同意 ${fmt(n.yes)} 票，${n.yes >= need ? '已經達到' : '是門檻的 ' + pct1(n.yes, need) + '%'}。`;
+}
+
 function renderCard() {
   const ds = S.ds, card = $('#card');
   if (ds.kind === 'frames' && !ds.frames.length) {
-    const started = Date.now() >= Date.parse('2026-11-28T16:00:00+08:00');
+    const started = Date.now() >= COUNT_START;
+    if (ds.isRef) {
+      if (card._key !== 'empty-ref' + started) {
+        card._key = 'empty-ref' + started; card.hidden = false;
+        card.innerHTML = `<div class="empty"><b>${started ? '公投的票數還沒有接上' : '公投的票還沒開始開'}</b>全國性公民投票第 22 案。<br>${started
+          ? '開票已經開始。這裡要先確認官方資料可以取用，才會出現票數；最新票數請看<a href="https://vote.cec.gov.tw/" target="_blank" rel="noopener">中選會網站</a>。'
+          : '投票到下午 4 點為止。開票開始、而且確認官方資料可以取用之後，這裡才會出現票數。'}<br>這個網站不做預測，也不放民調。</div>`;
+      }
+      return;
+    }
     if (card._key !== 'empty' + started) {
       card._key = 'empty' + started; card.hidden = false;
       card.innerHTML = `<div class="empty"><b>${started ? '2026 年的票數還沒有接上' : '2026 年的票還沒開始開'}</b>${started
@@ -488,6 +554,7 @@ function renderCard() {
     }
     return;
   }
+  if (S.sel < 0 && ds.isRef) { renderRefNation(ds); return; }
   if (S.sel < 0) { card.hidden = true; card._key = ''; return; }
   const r = ds.races[S.sel], [sa0, sb0] = sides(r);
   if (card._key !== ds.id + ':' + r.i + ':' + sa0 + ':' + sb0 + ':' + ds.lights.length) buildCard(r);
@@ -511,17 +578,22 @@ function renderCard() {
     el.d.textContent = !s2 ? '尚未開出' : a === b ? '平手' : `${(a > b ? r.cands[sa].name : r.cands[sb].name).slice(0, 3)} +${fmt(Math.abs(a - b))}`;
   });
   const turnout = done && r.electors && r.ballots ? `投票率 ${pct1(r.ballots, r.electors)}%（投票數 ${fmt(r.ballots)}／選舉人數 ${fmt(r.electors)}）。` : '';
-  E.meta.textContent = turnout + (r.note || '') + (done && !official ? '票數開完不等於當選，當選名單以中選會公告為準。' : '');
+  E.meta.textContent = ds.isRef ? '這是這個縣市的票數；通過與否看全國的總數，以中選會公告為準。'
+    : turnout + (r.note || '') + (done && !official ? '票數開完不等於當選，當選名單以中選會公告為準。' : '');
 }
 
 function select(i, fly) {
   S.sel = i; S.uiDirty = true; S.dirty = true; hideTip();
-  if (fly) { if (i >= 0) flyToRace(S.ds.races[i]); else flyTo({ ...S.home }); }
+  if (i < 0) S.natClosed = false;
+  if (S.ds.kind === 'board') Board.onSelect();
+  if (fly) { if (i >= 0) flyToRace(S.ds.regions[i]); else flyTo({ ...S.home }); }
   if (i >= 0) { const el = $('#chips').children[i]; if (el && el.scrollIntoView) el.scrollIntoView({ behavior: S.reduce ? 'auto' : 'smooth', inline: 'center', block: 'nearest' }); }
 }
 
 function stories() {
   const ds = S.ds, out = [];
+  if (ds.kind === 'board') return Board.stories(ds);
+  const pair = ds.isRef ? '同意和不同意' : '前兩名';
   const counted = ds.races.filter(r => r.cur.counted > 0 && r.cur.total && r.cur.done / r.cur.total >= 0.05);
   if (!counted.length) return out;
   const withM = counted.map(r => ({ r, m: marginInfo(r) })).filter(x => x.m);
@@ -535,14 +607,15 @@ function stories() {
       out.push({ race: f.race, tag: '領先互換', text: `${r.name}：${ds.frames[f.frame].label} 這一次取得的數字裡，${r.cands[f.to].name} 超過 ${r.cands[f.from].name}。` });
     }
   }
-  if (closest) out.push({ race: closest.r.i, tag: allDone ? '差距最小' : '目前最膠著', text: `${closest.r.name}：前兩名${allDone ? '' : '目前'}差 ${fmt(closest.m.gap)} 票，${closest.m.pp.toFixed(1)} 個百分點。` });
+  if (closest) out.push({ race: closest.r.i, tag: allDone ? '差距最小' : '目前最膠著', text: `${closest.r.name}：${pair}${allDone ? '' : '目前'}差 ${fmt(closest.m.gap)} 票，${closest.m.pp.toFixed(1)} 個百分點。` });
   if (widest && widest.r !== closest.r) out.push({ race: widest.r.i, tag: allDone ? '差距最大' : '目前差距最大', text: `${widest.r.name}：${widest.r.cands[widest.m.a].name}${allDone ? '' : '目前'}多 ${widest.m.pp.toFixed(1)} 個百分點。` });
   if (allDone && ds.final) {
     const t = ds.races.filter(r => r.electors && r.ballots).sort((a, b) => b.ballots / b.electors - a.ballots / a.electors)[0];
     if (t) out.push({ race: t.i, tag: '投票率最高', text: `${t.name}：投票率 ${pct1(t.ballots, t.electors)}%。` });
   } else {
     const slow = counted.slice().sort((a, b) => a.cur.done / a.cur.total - b.cur.done / b.cur.total)[0];
-    if (slow) out.push({ race: slow.i, tag: ds.kind === 'reveal' ? '示範中亮得最慢' : '開得最慢', text: `${slow.name}：${ds.kind === 'reveal' ? '示範回放裡' : ''}才開出 ${Math.round(100 * slow.cur.done / slow.cur.total)}% 的投開票所。` });
+    if (slow) out.push({ race: slow.i, tag: ds.kind === 'reveal' ? '示範中亮得最慢' : '開得最慢', text: ds.isRef ? `${slow.name}：已完成的投票所才涵蓋 ${Math.round(100 * slow.cur.done / slow.cur.total)}% 的投票權人。`
+      : `${slow.name}：${ds.kind === 'reveal' ? '示範回放裡' : ''}才開出 ${Math.round(100 * slow.cur.done / slow.cur.total)}% 的投開票所。` });
   }
   return out;
 }
@@ -559,6 +632,7 @@ function nextStory() {
   if (!list.length) { toast('還沒有故事', '票開出來之後，這裡會帶你去看差距最小的地方。'); return; }
   S.storyIdx = (S.storyIdx + 1) % list.length;
   const s = list[S.storyIdx];
+  if (ds.kind === 'board') { Board.showStory(ds, s); return; }
   select(s.race, true); toast(s.tag, s.text);
 }
 
@@ -574,10 +648,15 @@ function nearestLight(sx, sy, maxPx) {
   return best;
 }
 function showTip(L, sx, sy) {
-  const r = S.ds.races[L.race], v = L.cv || L.votes, [a, b] = topTwo(r, v), tip = $('#tip');
+  const tip = $('#tip');
+  if (S.ds.kind === 'board') { tip.innerHTML = Board.tipHtml(S.ds, L); placeTip(tip, sx, sy); return; }
+  const r = S.ds.races[L.race], v = L.cv || L.votes, [a, b] = topTwo(r, v);
   const town = r.towns[L.town] ? r.towns[L.town].name : '';
   const place = L.level === '村里' ? `${r.name}${town}${L.name}` : L.town < 0 ? r.name : `${r.name}${L.name}`;
   tip.innerHTML = `<b>${esc(place)}</b><span><i style="color:${r.colors[a]}">●</i> ${esc(r.cands[a].name)} ${fmt(v[a])}</span>${b >= 0 ? `<span><i style="color:${r.colors[b]}">●</i> ${esc(r.cands[b].name)} ${fmt(v[b])}</span>` : ''}<span style="color:#9aa6c4">這個${L.level}的有效票 ${fmt(L.tv)}</span>`;
+  placeTip(tip, sx, sy);
+}
+function placeTip(tip, sx, sy) {
   tip.hidden = false;
   const w = tip.offsetWidth, h = tip.offsetHeight;
   tip.style.left = clamp(sx + 14, 6, S.vw - w - 6) + 'px';
@@ -588,31 +667,40 @@ function tap(sx, sy) {
   if (!ds) return;
   const [wx, wy] = toWorld(sx, sy);
   const L = S.cam.k > S.kfit * 1.8 ? nearestLight(sx, sy, 20) : null;
-  if (L) { if (S.sel !== L.race) select(L.race, false); showTip(L, sx, sy); return; }
+  if (L) { if (ds.kind === 'board') Board.focusRace(ds, L.race, false); else if (S.sel !== L.race) select(L.race, false); showTip(L, sx, sy); return; }
   hideTip();
   const c = S.geo.find(g => hit.isPointInPath(g.path, wx, wy, 'evenodd'));
-  const ri = c ? ds.races.findIndex(r => r.code === c.code) : -1;
+  const ri = c ? ds.regions.findIndex(r => r.code === c.code) : -1;
+  if (c && ri < 0 && ds.kind === 'board') toast('這裡沒有這項選舉', `${c.name}沒有${ds.office}選舉。`, 4000);
   if (ri >= 0) select(ri, true);
   else if (S.sel >= 0) select(-1, true);
 }
 
 function aboutHtml() {
   const ds = S.ds, raw = ds.raw, rk = CFG.R0 * S.kfit * Math.pow(S.cam.k / S.kfit, CFG.zoomExp);
-  const sizes = (ds.kind === 'reveal' ? [1000, 5000, 20000] : [10000, 50000, 200000]).map(v => { const d = Math.max(3, 2 * Math.sqrt(v) * rk); return `<span><i style="width:${d}px;height:${d}px;background:#e9eeff"></i>${fmt(v)} 票</span>`; }).join('');
+  const steps = ds.kind === 'reveal' ? [1000, 5000, 20000] : ds.kind !== 'board' ? [10000, 50000, 200000]
+    : ds.type === 'village' ? [300, 1500, 5000] : ds.type === 'council' ? [10000, 50000, 150000] : [1000, 5000, 20000];
+  const sizes = steps.map(v => { const d = Math.max(3, 2 * Math.sqrt(v) * rk); return `<span><i style="width:${d}px;height:${d}px;background:#e9eeff"></i>${fmt(v)} 票</span>`; }).join('');
+  if (ds.kind === 'board') return Board.aboutHtml(ds, sizes) + aboutTail();
   const parties = [...new Map(ds.races.flatMap(r => r.cands.map(c => [partyOf(c.party).color === OTHER_COLOR ? '其他政黨' : partyOf(c.party).short, partyOf(c.party).color]))).entries()]
     .map(([n, c]) => `<span><i style="width:12px;height:12px;background:${c}"></i>${esc(n)}</span>`).join('');
   return `<h2>開票夜景</h2>
   <p>把開票畫成一張夜景。<b>一個光點是一個${ds.kind === 'reveal' ? '村里' : '鄉鎮市區'}</b>，票開出來才會亮。</p>
   <h3>怎麼讀這張圖</h3>
   <ul><li><b>光點的面積和開出的有效票數成正比</b>，跟土地面積無關。山區很大但人少，所以是暗的。</li>
-  <li><b>顏色是那個地方目前最高票候選人的推薦政黨</b>，不是當選的意思。</li>
+  ${ds.isRef ? '<li><b>顏色是那個地方目前票比較多的一邊</b>（同意或不同意）。</li>' : '<li><b>顏色是那個地方目前最高票候選人的推薦政黨</b>，不是當選的意思。</li>'}
   <li>拉鋸條中間的白線是五五波；白色圓點偏向哪一邊，哪一邊就多。</li>
-  <li>「當選」只在中選會的資料標了當選才會出現。票開完不等於當選。</li></ul>
+  ${ds.isRef ? '<li>公投要<b>同時</b>符合兩件事才通過：同意票比不同意票多，而且同意票達到投票權人總數的四分之一（公民投票法第 29 條）。通過與否以中選會公告為準。</li>'
+    : '<li>「當選」只在中選會的資料標了當選才會出現。票開完不等於當選。</li>'}</ul>
   <div class="legend-row">${sizes}<span style="color:#9aa6c4">（目前縮放下的大小）</span></div>
   <div class="legend-row">${parties}</div>
   <h3>這一份資料</h3>
   <p>${esc(raw.title)}。來源：<a href="${esc(raw.source.url)}" target="_blank" rel="noopener">${esc(raw.source.name)}</a>，${esc(raw.source.license)}。${raw.source.map ? esc(raw.source.map) + '。' : ''}</p>
-  <ul>${(raw.notes || []).map(n => `<li>${esc(n)}</li>`).join('')}</ul>
+  <ul>${(raw.notes || []).map(n => `<li>${esc(n)}</li>`).join('')}</ul>` + aboutTail();
+}
+function aboutTail() {
+  return `<h3>2026 年 11 月 28 日這一天選什麼</h3>
+  <p>上面那一排可以切換：縣市長、議員、鄉鎮市區長、代表、村里長，還有全國性公民投票第 22 案。「2022 回放」只有縣市長。</p>
   <h3>這個網站不做的事</h3>
   <ul><li>不預測、不放民調。</li><li>不是官方網站。開票結果以<a href="https://vote.cec.gov.tw/" target="_blank" rel="noopener">中央選舉委員會</a>公告為準。</li></ul>
   <h3>誰做的</h3>
@@ -625,6 +713,57 @@ function play(fromStart) {
   S.playing = true; setPlayIcon(); evaluate();
 }
 
+const CEC_SOURCE = { name: '中央選舉委員會 計票資訊查詢網站', url: 'https://vote.cec.gov.tw/', license: '政府資料開放授權條款－第1版' };
+async function getJson(url, ms = 8000) {
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), ms);
+  try {
+    const res = await fetch(url, { signal: ctl.signal, cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return await res.json();
+  } finally { clearTimeout(timer); }
+}
+// Where the live files of everything except the mayors come from.
+// Developers can point a local copy at test files (only on localhost, only inside _dev/<set>/).
+function liveAllSrc(name) {
+  const dev = new URLSearchParams(location.search).get('dev');
+  const local = ['localhost', '127.0.0.1'].includes(location.hostname) && dev && /^[\w.-]+$/.test(dev);
+  return local ? `_dev/${dev}/${name}.json` : CFG.liveAllUrl + name + '.json?t=' + Math.floor(Date.now() / 60000);
+}
+async function loadRef() {
+  try { return await getJson(liveAllSrc('ref')); }
+  catch (e) {
+    return { id: '2026-ref', kind: 'ref', title: '2026 年全國性公民投票第 22 案', date: '2026-11-28', status: 'prior', races: [], frames: [], _fallback: true,
+      ref: { no: 22 }, source: CEC_SOURCE, notes: ['開票開始後，這裡會顯示向中選會網站取得的票數。'] };
+  }
+}
+async function loadBoard(kind) {
+  const ds = Board.normalize(await getJson(CFG.defUrl + kind + '.json', 25000), S.insets);
+  try { Board.applyLive(ds, await getJson(liveAllSrc(kind))); } catch (e) { /* no live file yet: the page stays in its "not started" state */ }
+  return ds;
+}
+function markKinds() {
+  for (const b of document.querySelectorAll('#kinds button')) b.setAttribute('aria-pressed', String(b.dataset.k === S.kind));
+}
+// Switch to one kind of election of 2026 (loads its files the first time).
+async function useKind(kind) {
+  if (!KINDS[kind]) kind = 'mayor';
+  const key = KINDS[kind].key, before = S.kind;
+  S.kind = kind; markKinds();
+  if (!S.sets[key]) {
+    toast(KINDS[kind].label, '資料載入中…', 15000);
+    try { S.sets[key] = kind === 'ref' ? normalizeLive(await loadRef()) : await loadBoard(kind); }
+    catch (e) {
+      console.error(e);
+      toast('載入失敗', `${KINDS[kind].label}的資料載入失敗，請稍後再試。`);
+      if (S.kind === kind) { S.kind = before; markKinds(); }
+      return;
+    }
+    $('#toast').hidden = true;
+    if (S.kind !== kind) return;                    // the reader moved on while it was loading
+  }
+  useDataset(key);
+}
+
 async function loadLive() {
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 6000);
   try {
@@ -635,7 +774,7 @@ async function loadLive() {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     return await res.json();
   } catch (e) {
-    return { id: '2026-mayor', title: '2026 年直轄市長、縣市長選舉', date: '2026-11-28', status: 'prior', races: [], frames: [],
+    return { id: '2026-mayor', title: '2026 年直轄市長、縣市長選舉', date: '2026-11-28', status: 'prior', races: [], frames: [], _fallback: true,
       source: { name: '中央選舉委員會 計票資訊查詢網站', url: 'https://vote.cec.gov.tw/', license: '政府資料開放授權條款－第1版' },
       notes: ['開票開始後，這裡會顯示向中選會網站取得的票數。'] };
   } finally { clearTimeout(timer); }
@@ -646,13 +785,19 @@ function useDataset(key) {
   if (!ds) return;
   S.ds = ds; S.dsKey = key; S.sel = -1; S.storyIdx = -1; S.playing = false; setPlayIcon(); hideTip();
   $('#card')._key = ''; $('#card').hidden = true;
-  $('#tab-live').setAttribute('aria-selected', String(key === 'live'));
+  $('#card').classList.remove('ref');
+  $('#tab-live').setAttribute('aria-selected', String(key !== 'demo'));
   $('#tab-demo').setAttribute('aria-selected', String(key === 'demo'));
+  if (key === 'demo' || key === 'live') S.kind = 'mayor';
+  markKinds();
+  document.body.classList.toggle('board', ds.kind === 'board');
+  Board.reset(); S.natClosed = false;
   $('#chips').innerHTML = '';
   for (const L of ds.lights) { L.tv = 0; L.dv = 0; L.flash = 0; }
-  const empty = ds.kind === 'frames' && !ds.frames.length;
-  $('#slider').disabled = empty; $('#btn-play').disabled = empty; $('#btn-story').disabled = empty;
-  S.tau = ds.kind === 'frames' ? 1 : 0;
+  const empty = ds.kind === 'board' || (ds.kind === 'frames' && !ds.frames.length);    // board data has no time axis
+  $('#slider').disabled = empty; $('#btn-play').disabled = empty;
+  $('#btn-story').disabled = ds.kind === 'board' ? ds.status === 'prior' : empty;
+  S.tau = ds.kind === 'reveal' ? 0 : 1;
   $('#slider').value = Math.round(S.tau * 1000);
   S.cam = { ...S.home }; S.anim = null;
   evaluate();
@@ -661,12 +806,25 @@ function useDataset(key) {
 
 async function refreshLive() {
   if (document.hidden) return;
-  const raw = await loadLive();
-  const old = S.sets.live;
+  await refreshFrames('live', loadLive);
+  if (S.sets.ref && S.dsKey === 'ref') await refreshFrames('ref', loadRef);
+  if (S.ds && S.ds.kind === 'board') await refreshBoard(S.ds);
+}
+async function refreshBoard(ds) {
+  let live;
+  try { live = await getJson(liveAllSrc(ds.type)); } catch (e) { return; }     // keep what is on screen
+  if (ds.updated === live.updated && ds.status === (live.status || 'prior')) return;
+  Board.applyLive(ds, live);
+  if (S.ds === ds) { $('#btn-story').disabled = ds.status === 'prior'; evaluate(); }
+}
+async function refreshFrames(key, loader) {
+  const raw = await loader();
+  const old = S.sets[key];
+  if (raw._fallback && old) return;               // the request failed: keep what is on screen
   if (old && old.raw.updated === raw.updated && old.frames.length === (raw.frames || []).length) return;
   const ds = normalizeLive(raw);
-  S.sets.live = ds;
-  if (S.dsKey === 'live') {
+  S.sets[key] = ds;
+  if (S.dsKey === key) {
     const atEnd = S.tau >= 0.999, sel = S.sel, cam = { ...S.cam };
     for (const L of ds.lights) { const o = old && old.lights.find(x => x.race === L.race && x.town === L.town); if (o) { L.dv = o.dv; L.tv = o.tv; } }
     S.ds = ds; $('#chips').innerHTML = '';
@@ -687,7 +845,8 @@ window.__vnApi = {
   setTau(v) { S.playing = false; setPlayIcon(); S.tau = clamp(v, 0, 1); $('#slider').value = Math.round(S.tau * 1000); evaluate(); },
   play(fromStart) { play(!!fromStart); },
   pause() { S.playing = false; setPlayIcon(); },
-  select(code, fly = true) { const i = code == null ? -1 : S.ds.races.findIndex(r => r.code === code); select(i, fly); },
+  select(code, fly = true) { const i = code == null ? -1 : S.ds.regions.findIndex(r => r.code === code); select(i, fly); },
+  kind(k) { return useKind(k); },
   story() { nextStory(); },
   zoomTo(lon, lat, times, ms = 1200) { const [x, y] = proj(lon, lat); flyTo({ x, y, k: S.kfit * times }, ms); },
   tipFor(county, town, village) {
@@ -706,6 +865,7 @@ async function main() {
   requestAnimationFrame(draw);
   const [topo, demoRaw, liveRaw] = await Promise.all([
     fetch(CFG.geoUrl).then(r => r.json()), fetch(CFG.demoUrl).then(r => r.json()), loadLive()]);
+  S.insets = demoRaw.insets || {};
   S.sets.demo = normalizeDemo(demoRaw);
   S.sets.live = normalizeLive(liveRaw);
   S.geo = decodeCounties(topo, demoRaw.insets || {});
@@ -716,8 +876,9 @@ async function main() {
   setInterval(() => { S.uiDirty = true; }, 30000);
   useDataset(want);
   layout();
+  if (want === 'live' && KINDS[q.get('e')] && q.get('e') !== 'mayor') await useKind(q.get('e'));     // ?e=ref|council|township|rep|village
   if (q.has('p')) { S.tau = clamp(parseFloat(q.get('p')) || 0, 0, 1); $('#slider').value = Math.round(S.tau * 1000); evaluate(); }
-  if (q.has('race')) { const i = S.ds.races.findIndex(r => r.code === q.get('race')); if (i >= 0) select(i, true); }
+  if (q.has('race')) { const i = S.ds.regions.findIndex(r => r.code === q.get('race')); if (i >= 0) select(i, true); }
   const auto = q.get('autoplay') !== '0' && !q.has('p') && S.ds.kind === 'reveal' && !S.reduce;
   setTimeout(() => { $('#splash').classList.add('gone'); if (auto) play(true); else if (S.reduce && S.ds.kind === 'reveal' && !q.has('p')) { S.tau = 1; $('#slider').value = 1000; evaluate(); } }, q.get('splash') === '0' ? 0 : 1300);
   setInterval(refreshLive, 60000);
@@ -778,11 +939,12 @@ canvas.addEventListener('wheel', e => {
 $('#slider').addEventListener('input', e => { S.playing = false; setPlayIcon(); S.tau = e.target.value / 1000; evaluate(); });
 $('#btn-play').addEventListener('click', () => { if (S.playing) { S.playing = false; setPlayIcon(); } else play(false); });
 $('#btn-story').addEventListener('click', nextStory);
-$('#btn-home').addEventListener('click', () => select(-1, true));
+$('#btn-home').addEventListener('click', () => { Board.ui.natClosed = false; select(-1, true); });
 const openAbout = () => { $('#about-body').innerHTML = aboutHtml(); $('#about').showModal(); };
 $('#btn-about').addEventListener('click', openAbout);
 $('#btn-legend').addEventListener('click', openAbout);
-$('#tab-live').addEventListener('click', () => useDataset('live'));
+$('#tab-live').addEventListener('click', () => useKind(S.kind));
+$('#kinds').addEventListener('click', e => { const b = e.target.closest('button[data-k]'); if (b) useKind(b.dataset.k); });
 $('#tab-demo').addEventListener('click', () => { useDataset('demo'); if (!S.reduce) play(true); else { S.tau = 1; $('#slider').value = 1000; evaluate(); } });
 $('#chips').addEventListener('click', e => { const b = e.target.closest('.chip'); if (b) select(+b.dataset.i === S.sel ? -1 : +b.dataset.i, true); });
 window.addEventListener('resize', layout);
