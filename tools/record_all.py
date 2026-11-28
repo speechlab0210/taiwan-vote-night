@@ -39,6 +39,7 @@ SCHEDULE = {"ref_top": (0, 300, 600), "township": (1, 900, 3600), "council": (1,
             # 村里長選舉概況 (one page per township, 368 in all): it lists every village's valid votes, so the
             # recorder can tell which of the 7,781 village pages have new numbers and fetch those first.
             "village_idx": (1, 600, 3600)}
+HEARTBEAT = 420           # seconds: an output file is rewritten at least this often while its pages are being read
 TRIGGER_PRIO = 2          # a village page that the overview says has changed is fetched at this priority
 RETRY_AFTER = 75          # seconds before a village page that is still behind its overview line is asked for again
 REF_NO = 22
@@ -463,6 +464,8 @@ class Recorder:
         self.warn = {k: {} for k in list(self.defs) + ["ref"]}
         self.changes = {k: {} for k in self.defs}
         self.format_seen = {}
+        self.reads = {}            # kind -> pages read since that kind's output file was last written
+        self.written_at = {}       # kind -> when its output file was last written
         self._saved_at = 0.0       # when the state file was last written in full
         self._push = None          # the upload that is running in the background, if any
         self.unpushed = False      # a commit that has not been handed to an upload yet
@@ -630,6 +633,7 @@ class Recorder:
             p.pop("hot", None)
             return
         p["n404"] = 0
+        self.reads[p["kind"]] = self.reads.get(p["kind"], 0) + 1
         if p["kind"] != "ref" and not self.open[p["kind"]]:
             self.open_kind(p["kind"])
         if status == 304:
@@ -926,7 +930,11 @@ class Recorder:
         if self.a.out:
             os.makedirs(self.a.out, exist_ok=True)
             for k in self.kinds:
-                if not (force or k in self.dirty):
+                # Also rewritten when nothing changed, provided the recorder has read pages of the kind since the
+                # last write: the page warns "no update since HH:MM" when `updated` gets old, and numbers that
+                # simply have not moved must not look like a recorder that has stopped.
+                alive = self.reads.get(k, 0) > 0 and time.time() - self.written_at.get(k, 0) >= HEARTBEAT
+                if not (force or k in self.dirty or alive):
                     continue
                 doc = self.ref_doc(stamp) if k == "ref" else self.board_doc(k, stamp)
                 path = os.path.join(self.a.out, k + ".json")
@@ -934,6 +942,8 @@ class Recorder:
                 json.dump(doc, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
                 os.replace(tmp, path)
                 wrote.append(k)
+                self.written_at[k] = time.time()
+                self.reads[k] = 0
         self.dirty -= set(wrote)
         self._save_state(full=force or final)
         s = self.stats
@@ -993,11 +1003,29 @@ class Recorder:
         except Exception as e:
             self.log("could not read the referendum question:", str(e)[:100])
 
+    def _spread(self):
+        """Pages of one class that have bunched up (they were all first read in one go, or a restart found them
+        all overdue) are spread evenly over that class's period: the load on the source site stays even, and
+        the classes that share a priority no longer shut each other out for minutes at a time."""
+        t, moved = time.time(), []
+        for cls in ("council", "township", "rep", "ref_town", "village_idx"):
+            ps = sorted((p for p in self.pages.values() if p["cls"] == cls and (p["kind"] == "ref" or self.open.get(p["kind"]))), key=lambda p: p["due"])
+            period = SCHEDULE[cls][1]
+            if len(ps) < 10 or ps[-1]["due"] - ps[0]["due"] > 0.6 * period:
+                continue
+            for i, p in enumerate(ps):
+                p["due"] = t + period * i / len(ps)
+            moved.append(f"{cls} {len(ps)}")
+        if moved:
+            self.log("spread over their periods:", ", ".join(moved))
+
     def run(self):
         a = self.a
         gap = 1.0 / a.rate
         self.fetch_question()
         self.log(f"recorder start: kinds {self.kinds}, pages {len(self.pages)}, rate <= {a.rate}/s, simulated={self.simulated}")
+        if not a.once:
+            self._spread()
         heaps = self.heaps
         for pid, p in self.pages.items():
             if a.init and p["kind"] != "ref":      # --init: only the referendum pages exist before the count starts
