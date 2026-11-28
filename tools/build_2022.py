@@ -207,8 +207,9 @@ def load_chiayi(d):
         race["stations"] += 1
         for i in range(n):
             race["votes"][i] += votes[i]
-    top = max(range(n), key=lambda i: race["votes"][i])
-    race["cands"][top]["elected"] = True
+    # This file has no "elected" column. The site shows 當選 only where the Commission's own file marks it,
+    # so nobody is marked here (an earlier version marked the top candidate itself; a fact-check caught that).
+    race["note"] += "中選會這份檔案沒有當選註記欄，所以這裡不標當選。"
     return race
 
 
@@ -308,6 +309,7 @@ def main():
         out_races.append(rec)
 
     assign_sim_times(lights)
+    merged_rows = sum(1 for row in lights if "、" in row[4])
     bad = [c for c in checks if not all(c[1:])]
     print("races", len(out_races), "villages", total_v, "fallback", len(fallback))
     print("checks failing:", bad)
@@ -326,9 +328,10 @@ def main():
             "map": "村里位置：內政部國土測繪中心村里界圖（經 taiwan-atlas 簡化）",
         },
         "notes": [
-            "票數為中選會公布的最終結果，到村里層級。",
-            "2022 年沒有官方分時開票資料；回放時村里亮起的先後順序是模擬的（欄位 t），不是當晚真實的開票時間。",
-            f"有 {len(fallback)} 個村里在地圖檔裡找不到同名村里，改放在所屬鄉鎮市區的中心附近。",
+            f"票數為中選會公布的最終結果，到村里層級，共 {total_v:,} 筆；幾乎每一筆是一個村里，其中 {merged_rows} 筆是連江縣把兩到四個村合成一筆公布的。",
+            "中選會公開的選舉資料庫裡，2022 年只有最終結果，沒有分時開票的紀錄；回放時亮起的先後順序是模擬的（欄位 t），不是當晚真實的開票時間。",
+            f"有 {len(fallback)} 筆在地圖檔裡找不到同名村里（含上面那 {merged_rows} 筆），票沒有漏算，位置改放在所屬鄉鎮市區的中心附近。",
+            "光點的面積和有效票數成正比；小到畫不出來的點保留最小尺寸，改用亮度表示（票越少越暗）。",
             "金門縣、連江縣畫在示意位置的虛線框裡，不是真實的地理位置；金門縣烏坵鄉離金門本島約 130 公里，在框內改放在金門本島的右上方。",
         ],
         "insets": INSETS,

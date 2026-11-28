@@ -342,9 +342,12 @@ function paint() {
       const size = r / 0.225;   // sprite core (45% of its radius) == r
       ctx.drawImage(sprite(color), sx - size / 2, sy - size / 2, size, size);
     } else {
-      const key = (idx++ % PASSES) + color + (r < 0.75 ? 'f' : 's');
+      // A light whose radius would be under 0.75 px cannot show its area. It is drawn at the minimum size and
+      // its votes are shown as brightness instead: opacity = (true area) / (minimum area), in four steps.
+      const a = r >= 0.75 ? 4 : Math.min(3, Math.floor(((r / 0.75) * (r / 0.75)) * 4));
+      const key = (idx++ % PASSES) + color + a;
       let b = small.get(key);
-      if (!b) small.set(key, b = { color, faint: r < 0.75, pts: [] });
+      if (!b) small.set(key, b = { color, alpha: a === 4 ? 0.96 : [0.16, 0.32, 0.5, 0.7][a], pts: [] });
       b.pts.push(sx, sy, Math.max(r, 0.75));
     }
   }
@@ -352,11 +355,11 @@ function paint() {
   for (const key of [...small.keys()].sort()) {
     const b = small.get(key), p = b.pts;
     ctx.fillStyle = b.color;
-    ctx.globalAlpha = b.faint ? 0.1 : 0.2;                         // halo
+    ctx.globalAlpha = b.alpha * 0.2;                               // halo
     ctx.beginPath();
     for (let i = 0; i < p.length; i += 3) { const rr = p[i + 2] * 2.1; ctx.moveTo(p[i] + rr, p[i + 1]); ctx.arc(p[i], p[i + 1], rr, 0, TAU); }
     ctx.fill();
-    ctx.globalAlpha = b.faint ? 0.5 : 0.96;                        // core: this is the area that encodes votes
+    ctx.globalAlpha = b.alpha;                                     // core: its area encodes votes (brightness below the minimum size)
     ctx.beginPath();
     for (let i = 0; i < p.length; i += 3) { ctx.moveTo(p[i] + p[i + 2], p[i + 1]); ctx.arc(p[i], p[i + 1], p[i + 2], 0, TAU); }
     ctx.fill();
@@ -689,9 +692,9 @@ function aboutHtml() {
   return `<h2>開票夜景</h2>
   <p>把開票畫成一張夜景。<b>一個光點是一個${ds.kind === 'reveal' ? '村里' : '鄉鎮市區'}</b>，票開出來才會亮。</p>
   <h3>怎麼讀這張圖</h3>
-  <ul><li><b>光點的面積和開出的有效票數成正比</b>，跟土地面積無關。山區很大但人少，所以是暗的。</li>
+  <ul><li><b>光點的大小看開出的有效票數</b>（面積和票數成正比），跟土地面積無關。山區很大但人少，所以是暗的。小到畫不出來的點會保留最小尺寸，改用亮度表示：票越少越暗；放大之後大小才分得出來。</li>
   ${ds.isRef ? '<li><b>顏色是那個地方目前票比較多的一邊</b>（同意或不同意）。</li>' : '<li><b>顏色是那個地方目前最高票候選人的推薦政黨</b>，不是當選的意思。</li>'}
-  <li>拉鋸條中間的白線是五五波；白色圓點偏向哪一邊，哪一邊就多。</li>
+  <li>拉鋸條：前兩名各佔一段，哪一段比較長，哪一位的票就多。中間的白線是一半的位置，白色圓點是兩段的交界。</li>
   ${ds.isRef ? '<li>公投要<b>同時</b>符合兩件事才通過：同意票比不同意票多，而且同意票達到投票權人總數的四分之一（公民投票法第 29 條）。通過與否以中選會公告為準。</li>'
     : '<li>「當選」只在中選會的資料標了當選才會出現。票開完不等於當選。</li>'}</ul>
   <div class="legend-row">${sizes}<span style="color:#9aa6c4">（目前縮放下的大小）</span></div>
