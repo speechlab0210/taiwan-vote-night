@@ -1,6 +1,7 @@
 // Board datasets: the elections that have many races inside one county —
 // councils, township mayors, township representatives and village chiefs.
-// One light = one race (a constituency, a township, a village). Light area ∝ valid votes counted in that race.
+// One light = one race (a constituency, a township, a village). Light area ∝ valid votes counted in that race
+// (lights too small to draw keep a minimum size and show their votes as brightness instead — see paint() in app.js).
 // Colour = party of the candidate with the most votes (single-seat races) or the party whose candidates have the
 // most votes together (multi-seat races). Nothing here predicts anything; "當選" appears only when the
 // Commission's own page marks it.
@@ -355,7 +356,7 @@ export function makeBoard(env) {
     return `<h2>開票夜景</h2>
     <p>把開票畫成一張夜景。這一頁是 <b>${esc(ds.title.replace(/^2026 年/, ''))}</b>：<b>一個光點是一個${esc(ds.unit)}</b>，票開出來才會亮。</p>
     <h3>怎麼讀這張圖</h3>
-    <ul><li><b>光點的面積和那個${esc(ds.unit)}開出的有效票數成正比</b>，跟土地面積無關。</li>
+    <ul><li><b>光點的大小看那個${esc(ds.unit)}開出的有效票數</b>（面積和票數成正比），跟土地面積無關。小到畫不出來的點會保留最小尺寸，改用亮度表示：票越少越暗；放大之後大小才分得出來。</li>
     <li>${ds.multi ? `一個${esc(ds.unit)}要選出好幾位${esc(ds.office)}，所以<b>顏色是那裡「各黨候選人得票加起來」最多的政黨</b>，不代表那個黨拿到最多席次。` : `<b>顏色是那裡目前最高票候選人的推薦政黨</b>，不是當選的意思。前兩名同票時是灰色。`}</li>
     <li>上面那一排縣市的色條：${ds.final ? '各黨當選的數目（照中選會的當選註記）。' : (ds.multi ? '各黨候選人的得票比例。' : `各黨候選人目前最高票的${esc(ds.unit)}數；灰底是還沒有票的。`) + '中選會標出當選之後，改成各黨當選的數目。'}</li>
     <li>「當選」只在中選會的資料標了當選才會出現。票開完不等於當選${ds.multi ? '，排在應選名額內也不等於當選（有婦女保障名額等規定）' : ''}。</li>
