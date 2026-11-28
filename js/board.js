@@ -221,7 +221,7 @@ export function makeBoard(env) {
     else list = (focus ? `<div class="focus">${raceBlock(ds, focus, 2)}</div>` : '') + `<div class="meta">點地圖上的縣市，或上面那一排縣市，看裡面每一個${esc(ds.unit)}。</div>`;
     const bar = barHtml(ds, a);
     const upd = ds.final ? `${ds.year} 年的最終結果，來自中選會選舉資料庫。` : ds.updated ? `最後取得 ${ds.updated.slice(11, 16)}。` : '';
-    const slow = ds.type === 'village' && !ds.final ? '村里長有 7,781 個，為了不給中選會網站添負擔，每個村里隔一個多小時才重新取一次，所以會比官方網站慢。' : '';
+    const slow = ds.type === 'village' && !ds.final ? `村里長有 ${fmt(ds.races.length)} 個，為了不給中選會網站添負擔，不是每一頁都一直重取：先看各鄉鎮市區的選舉概況頁，哪個村里有新票才去取那一頁，所以會比官方網站慢。` : '';
     return `<button class="x" aria-label="關閉">×</button>
       <h2>${esc(g ? g.name : '全國')} <small>${esc(ds.office)}・${esc(ds.year)}</small></h2>
       <span class="status ${a.withData && a.done === a.n ? 'done' : ''}">${statusText(ds, a)}</span>
@@ -368,7 +368,8 @@ export function makeBoard(env) {
     <ul>${ds.final ? `<li>票數與當選註記是中選會選舉資料庫公布的最終結果。每一個${esc(ds.unit)}的候選人票數加總、候選人數、當選人數都和資料庫裡的官方合計核對過才採用。</li>`
       : `<li>票數是隔一段時間向中選會計票資訊查詢網站取得的，取得時間寫在畫面上；每一頁都先和官方候選人名單核對過號次與姓名才採用。</li>
     <li>沒有內插，也沒有預測。還沒取得的${esc(ds.unit)}就是空的。</li>`}
-    ${ds.type === 'village' && !ds.final ? '<li>村里長有 7,781 個，為了不給中選會網站添負擔，每個村里隔一個多小時才重新取一次，會比官方網站慢。</li>' : ''}
+    ${ds.type === 'village' && !ds.final ? `<li>村里長有 ${fmt(ds.races.length)} 個，為了不給中選會網站添負擔，不是每一頁都一直重取：先看各鄉鎮市區的選舉概況頁，哪個村里有新票才去取那一頁，會比官方網站慢。</li>` : ''}
+    ${!ds.final && ds.def && ds.def.leftOut && ds.def.leftOut.length ? `<li>有 ${ds.def.leftOut.length} 個${esc(ds.unit)}沒有放進來：${esc(ds.def.leftOut.join('、'))}。開票當天中選會網站上這幾頁還是 11 月 13 日演練留下的資料（候選人姓名是「○零一」「○零二」，鄉鎮市區的選舉概況頁也沒有列這幾個${esc(ds.unit)}），不是這次選舉的結果。</li>` : ''}
     ${ds.type === 'township' || ds.type === 'rep' ? '<li>直轄市的區（山地原住民區除外）和基隆、新竹、嘉義三個市的區沒有這項選舉，所以那些地方不會亮。</li>' : ''}</ul>`;
   }
 

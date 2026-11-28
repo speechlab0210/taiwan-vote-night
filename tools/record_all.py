@@ -22,10 +22,10 @@ How it behaves
 Create a file named STOP in <state> to end the loop cleanly. State is saved, so a restart continues.
 """
 import argparse, datetime, gzip, heapq, json, os, re, ssl, subprocess, sys, time
+import html as _html
 import urllib.error, urllib.request
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import cec_live as cec
+UA = "Mozilla/5.0 (compatible; open-data-reader)"      # the same agent string as tools/cec_live.py; no personal details
 
 sys.stdout.reconfigure(encoding="utf-8")
 TPE = datetime.timezone(datetime.timedelta(hours=8))
@@ -35,7 +35,12 @@ BOARD_KINDS = ("council", "township", "rep", "village")
 DEFAULT_PREFIX = {"council": "T1", "township": "TD", "rep": "T4", "village": "TV"}
 # (priority, seconds between visits while counting, seconds once the race is fully counted)
 SCHEDULE = {"ref_top": (0, 300, 600), "township": (1, 900, 3600), "council": (1, 900, 3600),
-            "ref_town": (2, 1200, 3600), "rep": (2, 1800, 5400), "village": (3, 1500, 7200)}
+            "ref_town": (2, 1200, 3600), "rep": (2, 1800, 5400), "village": (3, 1500, 7200),
+            # 村里長選舉概況 (one page per township, 368 in all): it lists every village's valid votes, so the
+            # recorder can tell which of the 7,781 village pages have new numbers and fetch those first.
+            "village_idx": (2, 600, 3600)}
+TRIGGER_PRIO = 2          # a village page that the overview says has changed is fetched at this priority
+RETRY_AFTER = 75          # seconds before a village page that is still behind its overview line is asked for again
 REF_NO = 22
 COUNT_START = datetime.datetime(2026, 11, 28, 16, 0, 0, tzinfo=TPE)     # polls close; nothing is read or shown before this
 SENTINELS = 6             # pages per kind that are tried while the kind's count pages do not exist yet
@@ -57,7 +62,7 @@ def now():
 
 def http_get(url, etag=None, timeout=12):
     """(status, text, etag). 200, 304 and 404 are normal answers; 403/429 raise Blocked; other trouble raises."""
-    req = urllib.request.Request(url, headers={"User-Agent": cec.UA, "Accept-Encoding": "identity"})
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Encoding": "identity"})
     if etag:
         req.add_header("If-None-Match", etag)
     try:
@@ -72,6 +77,54 @@ def http_get(url, etag=None, timeout=12):
 
 
 # ---------------------------------------------------------------- parsing
+# Self-contained on purpose: tools/cec_live.py belongs to the mayoral recorder and changes on its own schedule.
+
+_TAG = re.compile(r"<[^>]+>")
+
+
+def _text(s):
+    return re.sub(r"\s+", " ", _html.unescape(_TAG.sub(" ", s))).strip()
+
+
+def _num(s):
+    s = (s or "").replace(",", "").replace("，", "").strip()
+    m = re.search(r"-?\d+(?:\.\d+)?", s)
+    return (float(m.group(0)) if "." in m.group(0) else int(m.group(0))) if m else None
+
+
+def _col(headers, *keys):
+    for i, h in enumerate(headers):
+        if any(k in h for k in keys):
+            return i
+    return -1
+
+
+def read_fragment(fragment):
+    """One HTML fragment of the counting site -> {title, subtitle, head, foot, footer_left, footer_right, tables, text}.
+    Each table = {headers: [text], rows: [[text]], raw: [[cell html]], attrs: [(tr attributes, [td attributes])]}.
+    `head` is everything printed above the table (title, notices, 應選人數, 已送投票所數/總投票所數), `foot` everything below it."""
+    def block(cls):
+        m = re.search(r'<div[^>]*(?:id|class)="%s"[^>]*>(.*?)</div>\s*(?:</div>|<div)' % re.escape(cls), fragment, re.S)
+        return _text(m.group(1)) if m else ""
+    tables = []
+    for tm in re.finditer(r"<table\b.*?</table>", fragment, re.S | re.I):
+        t = tm.group(0)
+        headers = [_text(h) for h in re.findall(r"<th\b[^>]*>(.*?)</th>", t, re.S | re.I)]
+        rows, raw, attrs = [], [], []
+        body = re.search(r"<tbody\b[^>]*>(.*?)</tbody>", t, re.S | re.I)
+        for rm in re.finditer(r"<tr\b([^>]*)>(.*?)</tr>", body.group(1) if body else t, re.S | re.I):
+            cells = re.findall(r"<td\b([^>]*)>(.*?)</td>", rm.group(2), re.S | re.I)
+            if cells:
+                raw.append([c[1] for c in cells])
+                rows.append([_text(c[1]) for c in cells])
+                attrs.append((rm.group(1).strip(), [c[0].strip() for c in cells]))
+        tables.append({"headers": headers, "rows": rows, "raw": raw, "attrs": attrs})
+    i, j = fragment.find("<table"), fragment.rfind("</table>")
+    return {"title": block("vote-table-header-title"), "subtitle": block("vote-table-header-subtitle"),
+            "footer_left": block("vote-table-footer-left"), "footer_right": block("vote-table-footer-right"),
+            "head": _text(fragment[:i]) if i >= 0 else "", "foot": _text(fragment[j + 8:]) if j >= 0 else "",
+            "tables": tables, "text": _text(fragment)}
+
 
 def _cells(parsed):
     """{header text: first-row cell} over every table of a parsed fragment."""
@@ -91,13 +144,13 @@ REF_FIELDS = {"yes": "同意票數", "no": "不同意票數", "valid": "有效�
 
 def parse_ref(fragment):
     """Referendum result page -> {yes,no,valid,invalid,ballots,done_el,electors,time} or None."""
-    p = cec.parse_fragment(fragment)
+    p = read_fragment(fragment)
     cells = _cells(p)
     out = {}
     for key, header in REF_FIELDS.items():
         if header not in cells:
             return None
-        v = cec._num(cells[header])
+        v = _num(cells[header])
         if v is None or isinstance(v, float):
             return None
         out[key] = v
@@ -123,36 +176,50 @@ def check_ref(d):
     return bad
 
 
+COUNT_DAYS = {(11, 28), (11, 29), (11, 30)}
+
+
+def stale(page_time):
+    """True when a page's 資料更新時間 is not from the count. On 2026-11-28 the source site still served five
+    village pages left over from a rehearsal (資料更新時間 11/13 17:31, made-up names and votes): a page is only
+    used when its own time stamp says it was written during this count."""
+    m = re.match(r"\s*(\d{1,2})/(\d{1,2})\b", page_time or "")
+    return not m or (int(m.group(1)), int(m.group(2))) not in COUNT_DAYS
+
+
 def find_time(text):
-    m = re.search(r"資料時間\s*[:：]?\s*(\d{1,2}/\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?)", text) or \
+    m = re.search(r"資料(?:更新)?時間\s*[:：]?\s*(\d{1,2}/\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?)", text) or \
         re.search(r"(\d{1,2}/\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?)", text)
     return m.group(1) if m else None
 
 
+# The real pages (seen 2026-11-28 16:00) say 「已送投票所數/總投票所數: 0/364」 above the table. Only labelled
+# "a/b" forms are accepted: the page also carries 「本頁得票資料均為已完成投票所之累計資料」 and 「應選人數: 12」,
+# which a looser pattern would happily read as progress.
 PROGRESS_PATTERNS = (
+    r"已送投票所數\s*[/／]\s*總投票所數\s*[:：]?\s*([\d,]+)\s*[/／]\s*([\d,]+)",
     r"已送\s*[/／]\s*應送\s*[:：]?\s*([\d,]+)\s*[/／]\s*([\d,]+)",
     r"投開票所數?[^\d]{0,24}([\d,]+)\s*[/／]\s*([\d,]+)",
     r"已開票所數?\s*[/／]\s*總票所數?\s*[:：]?\s*([\d,]+)\s*[/／]\s*([\d,]+)",
-    r"已開[^\d]{0,12}([\d,]+)[^\d]{1,14}(?:總|應|共)[^\d]{0,12}([\d,]+)",
-    r"已完成[^\d]{0,12}([\d,]+)[^\d]{1,12}(?:總|應)[^\d]{0,12}([\d,]+)",
 )
+PARSER_VERSION = 3        # bump when the reader changes: saved ETags of count pages are dropped so every page is read again in full
 
 
 def find_progress(parsed):
-    """(done, total) polling stations, searched in the text and in two-number table cells."""
-    text = " ".join([parsed["subtitle"], parsed["footer_left"], parsed["footer_right"], parsed["text"]])
-    for pat in PROGRESS_PATTERNS:
-        m = re.search(pat, text)
-        if m:
-            return int(m.group(1).replace(",", "")), int(m.group(2).replace(",", ""))
+    """(done, total) polling stations: the labelled figure above the table, else a labelled table cell."""
+    for text in (parsed.get("head", ""), parsed["text"]):
+        for pat in PROGRESS_PATTERNS:
+            m = re.search(pat, text)
+            if m:
+                return int(m.group(1).replace(",", "")), int(m.group(2).replace(",", ""))
     cells = {}
     for t in parsed["tables"]:
         if t["rows"] and len(t["rows"]) == 1:
             for i, h in enumerate(t["headers"]):
                 if i < len(t["rows"][0]):
                     cells[re.sub(r"\s+", "", h)] = t["rows"][0][i]
-    done = next((cec._num(v) for h, v in cells.items() if re.search(r"已(送|開|完成).{0,6}(投開?票所|票所)", h) or h in ("已送", "已開票所數", "已完成投開票所數")), None)
-    total = next((cec._num(v) for h, v in cells.items() if re.search(r"(應送|總|全部).{0,6}(投開?票所|票所)", h) or h in ("應送", "總票所數", "投開票所數")), None)
+    done = next((_num(v) for h, v in cells.items() if re.search(r"已(送|開|完成).{0,6}(投開?票所|票所)", h) or h in ("已送", "已開票所數", "已完成投開票所數")), None)
+    total = next((_num(v) for h, v in cells.items() if re.search(r"(應送|總|全部).{0,6}(投開?票所|票所)", h) or h in ("應送", "總票所數", "投開票所數")), None)
     if isinstance(done, int) and isinstance(total, int):
         return done, total
     for h, v in cells.items():
@@ -163,33 +230,133 @@ def find_progress(parsed):
 
 
 def find_seats(parsed):
-    m = re.search(r"應選(?:出)?(?:名額|人數|席次)?\s*[:：]?\s*(\d+)\s*(?:名|人|席)?", parsed["text"])
-    return int(m.group(1)) if m else None
+    for text in (parsed.get("head", ""), parsed["text"]):
+        m = re.search(r"應選(?:出)?(?:名額|人數|席次)\s*[:：]?\s*(\d+)", text)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+# Elected marks. At 16:00 on 2026-11-28 the count pages carry none (six columns: 號次 姓名 性別 得票數 得票率%
+# 推薦之政黨), so how the Commission prints them was not known when this was written. The reader therefore
+#   (1) never lets a mark break the roster check: symbols are taken off the name before it is compared;
+#   (2) calls a candidate elected only when the page itself says so: a column whose header says 當選, a legend
+#       printed on the page that explains the symbol, an image whose alt/title says 當選, the word 當選 next to
+#       the name, or one of the usual symbols;
+#   (3) reports everything it does not understand (`unknown`) instead of guessing.
+MARK_CHARS = "◎＊*★☆○●◯▲△※!！?？#＃✓✔√"
+USUAL_ELECTED = "◎＊*★"
+_MARKS = re.compile("[" + re.escape(MARK_CHARS) + "]")
+_NOT_ELECTED = ("未當選", "落選", "同票", "抽籤")
+_PLAIN_TD = ("", 'class="numeric"', 'class="numeric percentage"')
+_WORD = re.compile(r"[（(\[【]?\s*(?:自然|婦女保障|婦女)?當選\s*[）)\]】]?")
+
+
+def find_legend(text):
+    """{symbol: meaning} from a legend such as 「◎:當選 ▲:婦女保障當選」 printed above or below the table."""
+    out = {}
+    for m in re.finditer("([" + re.escape(MARK_CHARS) + r"])\s*(?:[:：=﹦]|表示|代表|為|係)?\s*([^\s" + re.escape(MARK_CHARS) + r"、，,;；。()（）:：]{2,14})", text):
+        out.setdefault(m.group(1), m.group(2))
+    return out
+
+
+def _says_elected(s):
+    return "當選" in s and not any(w in s for w in _NOT_ELECTED)
+
+
+def _row_marks(cells, raw, attrs, i_no, i_name, mark_cols, legend):
+    """One candidate row -> (name without marks, elected?, marks seen [(where, what)], marks not understood [str])."""
+    name = cells[i_name] if i_name < len(cells) else ""
+    marks, unknown, elected = [], [], False
+
+    def symbol(sym, where):
+        nonlocal elected
+        marks.append((where, sym))
+        meaning = legend.get(sym)
+        if meaning is not None:
+            if _says_elected(meaning):
+                elected = True
+            else:
+                unknown.append(f"{sym}={meaning}")
+        elif sym in USUAL_ELECTED:
+            elected = True
+        else:
+            unknown.append(f"{where}:{sym}")
+
+    for j, where in ((i_no, "號次"), (i_name, "姓名")):
+        if 0 <= j < len(cells):
+            for sym in _MARKS.findall(cells[j]):
+                symbol(sym, where)
+    w = _WORD.search(name)
+    if w:
+        before = name[max(0, w.start() - 1):w.start()]
+        marks.append(("姓名", w.group(0).strip()))
+        if before not in ("未",):
+            elected = True
+        name = name[:w.start()] + name[w.end():]
+    name = _MARKS.sub("", name).strip()
+    for j, header in mark_cols:
+        text = cells[j].strip() if j < len(cells) else ""
+        if not text or text in ("-", "－", "否", "0"):
+            continue
+        if len(text) == 1 and text in MARK_CHARS:
+            if "當選" in header and text not in legend and text not in "?？":
+                marks.append((header, text))
+                elected = True                      # the column itself is the Commission's elected mark
+            else:
+                symbol(text, header)
+        else:
+            marks.append((header, text))
+            if _says_elected(text) or ("當選" in header and not any(x in text for x in _NOT_ELECTED)):
+                elected = True
+            else:
+                unknown.append(f"{header}:{text}")
+    elected_cols = {j for j, header in mark_cols if "當選" in header}
+    for j, c in enumerate(raw):
+        for im in re.finditer(r"<img\b[^>]*>", c, re.I):
+            bits = [x.group(1) for x in (re.search(r'%s="([^"]*)"' % a, im.group(0), re.I) for a in ("alt", "title", "src")) if x and x.group(1)]
+            what = "|".join(bits)
+            marks.append(("img", what))
+            if any(_says_elected(b) for b in bits) or re.search(r"elect|winner", what, re.I) or \
+                    (j in elected_cols and not any(x in what for x in _NOT_ELECTED)):
+                elected = True
+            else:
+                unknown.append("img:" + what)
+        inner = [t for t in re.findall(r"<([a-zA-Z][a-zA-Z0-9]*)\b[^>]*>", c) if t.lower() not in ("img", "br")]
+        if inner:
+            unknown.append("tag:" + ",".join(sorted(set(inner))))
+    tr, tds = attrs
+    odd = [a for a in tds if a not in _PLAIN_TD]
+    if tr or odd:
+        unknown.append("attr:" + (tr or "") + "|" + ",".join(sorted(set(odd))))
+    return name, elected, marks, unknown
 
 
 def parse_votes_page(fragment):
-    """候選人得票數 page -> {cands:[{no,name,votes,elected}], done, total, seats, time, title} or None.
+    """候選人得票數 page -> {cands:[{no,name,votes,elected}], done, total, seats, time, title, headers, marks, unknown, legend} or None.
     Header-driven: it looks for columns by name, not by position."""
-    p = cec.parse_fragment(fragment)
+    p = read_fragment(fragment)
+    legend = find_legend(p["head"] + " " + p["foot"])
     for t in p["tables"]:
         h = t["headers"]
-        i_no, i_name, i_votes = cec.col(h, "號次"), cec.col(h, "姓名"), cec.col(h, "得票數", "票數")
+        i_no, i_name, i_votes = _col(h, "號次"), _col(h, "姓名"), _col(h, "得票數", "票數")
         if min(i_no, i_name, i_votes) < 0:
             continue
-        i_mark = cec.col(h, "當選")
-        cands = []
-        for r in t["rows"]:
-            if len(r) <= max(i_no, i_votes) or cec._num(r[i_no]) is None:
+        mark_cols = [(j, x) for j, x in enumerate(h) if ("當選" in x or "註記" in x) and j not in (i_no, i_name, i_votes)]
+        cands, marks, unknown = [], [], []
+        for r, raw, attrs in zip(t["rows"], t["raw"], t["attrs"]):
+            if len(r) <= max(i_no, i_votes) or _num(r[i_no]) is None:
                 continue
-            votes = cec._num(r[i_votes])
-            mark = r[i_mark].strip() if 0 <= i_mark < len(r) else ""
-            cands.append({"no": int(cec._num(r[i_no])), "name": r[i_name] if i_name < len(r) else "",
-                          "votes": int(votes) if votes is not None else 0,
-                          "elected": bool(mark) and mark not in ("-", "－", "否", "0")})
+            votes = _num(r[i_votes])
+            name, elected, m, u = _row_marks(r, raw, attrs, i_no, i_name, mark_cols, legend)
+            marks += [x for x in m if x not in marks]
+            unknown += [x for x in u if x not in unknown]
+            cands.append({"no": int(_num(r[i_no])), "name": name, "votes": int(votes) if isinstance(votes, int) else 0, "elected": elected})
         if cands:
             done, total = find_progress(p)
             return {"cands": cands, "done": done, "total": total, "seats": find_seats(p), "headers": h,
-                    "time": find_time(p["footer_right"] + " " + p["footer_left"] + " " + p["subtitle"]), "title": p["title"]}
+                    "marks": marks, "unknown": unknown, "legend": legend, "foot": p["foot"],
+                    "time": find_time(p["footer_right"] + " " + p["footer_left"] + " " + p["foot"]), "title": p["title"]}
     return None
 
 
@@ -207,7 +374,7 @@ def check_votes(parsed, roster):
         if g is None:                       # an empty ballot number that the page leaves out
             votes.append(0)
             continue
-        if c[1] and re.sub(r"\s+", "", g["name"]) != re.sub(r"\s+", "", c[1]):
+        if c[1] and re.sub(r"\s+", "", _MARKS.sub("", g["name"])) != re.sub(r"\s+", "", _MARKS.sub("", c[1])):
             problems.append(f"name differs for no.{c[0]}: page {g['name']!r} vs official {c[1]!r}")
         if not isinstance(g["votes"], int) or g["votes"] < 0:
             problems.append(f"bad vote count for no.{c[0]}: {g['votes']!r}")
@@ -272,7 +439,10 @@ class Recorder:
         self.dirty = set()
         self.warn = {k: {} for k in list(self.defs) + ["ref"]}
         self.changes = {k: {} for k in self.defs}
-        self.stats = {"req": 0, "ok": 0, "same": 0, "404": 0, "rejected": 0, "err": 0}
+        self.format_seen = {}
+        self.vmap = {}             # town index -> {village name: race index}
+        self.vseen = {}            # race index -> [ballots, valid votes] last read on the township's overview page
+        self.stats = {"req": 0, "ok": 0, "same": 0, "404": 0, "rejected": 0, "err": 0, "trig": 0, "retry": 0, "behind": 0}
         self.raw_buf = []
         self.blocked = None
         self.ref_top, self.ref_towns = ref_units(self.defs["council"])
@@ -311,6 +481,15 @@ class Recorder:
                                           "sentinel": i % step == 0 and i // step < SENTINELS, "n404": 0,
                                           "etag": None, "due": t0 + (0 if k != "village" else 30) + i * 0.001,
                                           "name": d["groups"][r["g"]]["name"] + (d["towns"][r["t"][0]]["name"] if k == "village" else "") + r["name"]}
+            if k == "village" and not self.a.no_overview:
+                for r_i, r in enumerate(d["races"]):
+                    self.vmap.setdefault(r["t"][0], {})[re.sub(r"\s+", "", r["name"])] = r_i
+                for ti in sorted(self.vmap):
+                    t = d["towns"][ti]
+                    code = d["groups"][t["g"]]["code"]
+                    self.pages[f"vidx:{ti}"] = {"cls": "village_idx", "kind": "village", "town": ti, "n404": 0, "etag": None,
+                                                "url": f"{self.a.base_local}/SV/{code}00{t['d']}0000000.html",
+                                                "due": t0 + 5 + ti * 0.001, "name": d["groups"][t["g"]]["name"] + t["name"] + "村里長選舉概況"}
 
     def _state_path(self):
         return os.path.join(self.state_dir, "state.json")
@@ -323,19 +502,39 @@ class Recorder:
         if not os.path.exists(p):
             return
         s = json.load(open(p, encoding="utf-8"))
-        if s.get("vers") != {k: d["ver"] for k, d in self.defs.items()} or s.get("simulated") != self.simulated:
-            self.log("saved state belongs to other definition files or another source — starting fresh")
+        if s.get("simulated") != self.simulated:
+            self.log("saved state belongs to another source — starting fresh")
             return
+        # a kind whose definition file changed starts again from nothing (its race numbers no longer mean the same races)
+        saved_vers = s.get("vers") or {}
+        keep = {k for k, d in self.defs.items() if saved_vers.get(k) == d["ver"]} | {"ref"}
+        dropped = sorted(k for k in self.defs if k not in keep)
+        if dropped:
+            self.log("the definition file changed for", dropped, "— starting again from nothing for", dropped)
+        same_reader = s.get("parser") == PARSER_VERSION
         for pid, saved in s["pages"].items():
-            if pid in self.pages:
+            if pid in self.pages and self.pages[pid]["kind"] in keep and (same_reader or self.pages[pid]["kind"] == "ref"):
                 self.pages[pid]["etag"] = saved
-        self.rows.update({k: v for k, v in s["rows"].items() if k in self.rows and len(v) == len(self.rows[k])})
-        self.elected.update({k: {int(i): v for i, v in e.items()} for k, e in s["elected"].items() if k in self.elected})
-        self.seats.update({k: {int(i): v for i, v in e.items()} for k, e in s["seats"].items() if k in self.seats})
-        self.hist.update({k: v for k, v in s["hist"].items() if k in self.hist})
-        self.started.update(s["started"])
+        if not same_reader:
+            self.log("the page reader changed since the state was saved — every count page will be read again in full")
+        elif s.get("due"):                      # keep each page's own timetable, so a restart does not ask for everything at once
+            for pid, due in s["due"].items():
+                if pid in self.pages and self.pages[pid]["kind"] in keep:
+                    self.pages[pid]["due"] = float(due)
+        else:                                   # a state file from before timetables were saved: pages already read come due a quarter period from now
+            n = {}
+            for pid, p in self.pages.items():
+                if p["etag"] and p["cls"] != "ref_top":
+                    n[p["cls"]] = n.get(p["cls"], 0) + 1
+                    p["due"] = time.time() + SCHEDULE[p["cls"]][1] * 0.25 + n[p["cls"]] * 0.4
+        self.rows.update({k: v for k, v in s["rows"].items() if k in self.rows and k in keep and len(v) == len(self.rows[k])})
+        self.elected.update({k: {int(i): v for i, v in e.items()} for k, e in s["elected"].items() if k in self.elected and k in keep})
+        self.seats.update({k: {int(i): v for i, v in e.items()} for k, e in s["seats"].items() if k in self.seats and k in keep})
+        self.hist.update({k: v for k, v in s["hist"].items() if k in self.hist and k in keep})
+        self.started.update({k: v for k, v in s["started"].items() if k in keep})
         self.ref = s["ref"]
         self.question = s.get("question")
+        self.vseen = {int(i): v for i, v in (s.get("vseen") or {}).items()} if "village" in keep else {}
         fp = os.path.join(self.state_dir, "ref-frames.jsonl")
         if os.path.exists(fp):
             self.ref_frames = [json.loads(l) for l in open(fp, encoding="utf-8") if l.strip()]
@@ -345,10 +544,11 @@ class Recorder:
     def _save_state(self):
         if not self.state_dir:
             return
-        s = {"vers": {k: d["ver"] for k, d in self.defs.items()}, "simulated": self.simulated,
+        s = {"vers": {k: d["ver"] for k, d in self.defs.items()}, "simulated": self.simulated, "parser": PARSER_VERSION,
              "pages": {pid: p["etag"] for pid, p in self.pages.items() if p["etag"]},
+             "due": {pid: round(p["due"], 1) for pid, p in self.pages.items()},
              "rows": self.rows, "elected": self.elected, "seats": self.seats, "hist": self.hist,
-             "started": self.started, "ref": self.ref, "question": self.question}
+             "started": self.started, "ref": self.ref, "question": self.question, "vseen": self.vseen}
         tmp = self._state_path() + ".tmp"
         json.dump(s, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
         os.replace(tmp, self._state_path())
@@ -383,6 +583,8 @@ class Recorder:
             self.stats["err"] += 1
             p["due"] = time.time() + 120
             p["failed"] = p.get("failed", 0) + 1
+            if p.get("hot"):
+                p["prio_next"] = TRIGGER_PRIO      # a page being chased stays ahead of the sweep
             if self.stats["err"] <= 20 or self.stats["err"] % 50 == 0:
                 self.log("FETCH PROBLEM", p["name"], str(e)[:120])
             return
@@ -396,6 +598,7 @@ class Recorder:
                 p["due"] = time.time() + 60                     # a sentinel: look again in a minute
             else:                                               # the kind is open but this page is not there (yet): back off
                 p["due"] = time.time() + min(1800, (120 if cls != "village" else 600) * 2 ** min(4, p["n404"] - 1))
+            p.pop("hot", None)
             return
         p["n404"] = 0
         if p["kind"] != "ref" and not self.open[p["kind"]]:
@@ -407,6 +610,8 @@ class Recorder:
             self.raw_buf.append({"url": p["url"], "at": now().isoformat(timespec="seconds"), "html": text})
             if p["kind"] == "ref":
                 accepted = self._take_ref(p, text)
+            elif cls == "village_idx":
+                accepted = self._take_overview(p, text)
             else:
                 accepted = self._take_votes(p, text)
             if accepted:
@@ -417,6 +622,93 @@ class Recorder:
         p["due"] = time.time() + (slow if finished else period)
         if p["kind"] == "ref":
             self.ref_round["top" if cls == "ref_top" else "town"].add(p["key"])
+        elif cls == "village":
+            self._village_followup(p)
+        elif cls == "village_idx":
+            self._chase(p["town"])                 # also when the overview page itself has not changed (304)
+
+    def _chase(self, town):
+        """Every village of this township whose count page is behind its overview line is fetched ahead of the sweep."""
+        t, n = time.time(), 0
+        for idx in self.vmap.get(town, {}).values():
+            want = self.vseen.get(idx)
+            if not want:
+                continue
+            row = self.rows["village"][idx]
+            if want[1] <= (sum(row[2:]) if row else 0):
+                continue
+            q = self.pages[f"village:{idx}"]
+            if q.get("hot") or q.get("behind"):
+                continue                           # already on its way, or tried four times for this very line
+            q["hot"] = True
+            q["due"] = t + n * 0.001
+            heapq.heappush(self.heaps.setdefault(TRIGGER_PRIO, []), (q["due"], f"village:{idx}"))
+            n += 1
+        self.stats["trig"] += n
+        return n
+
+    def _take_overview(self, p, text):
+        """村里長選舉概況 of one township: remembers every village's valid votes; _chase() then fetches the count
+        pages that are behind (instead of leaving them to the slow sweep)."""
+        fr = read_fragment(text)
+        table = next((t for t in fr["tables"] if min(_col(t["headers"], "行政區"), _col(t["headers"], "投票數"), _col(t["headers"], "有效票數")) >= 0), None)
+        if table is None:
+            if self.stats["rejected"] < 12:
+                self.log("REJECTED overview", p["name"], "no table with 行政區／投票數／有效票數", p["url"])
+            return False
+        if not self.simulated and stale(find_time(fr["foot"])):
+            if self.stats["rejected"] < 12:
+                self.log("REJECTED overview", p["name"], "its time stamp is not from this count:", fr["foot"][:60], p["url"])
+            return False
+        h = table["headers"]
+        i_name, i_ball, i_valid = _col(h, "行政區"), _col(h, "投票數"), _col(h, "有效票數")
+        names = self.vmap.get(p["town"], {})
+        matched, strangers = 0, []
+        for r in table["rows"]:
+            if len(r) <= max(i_name, i_ball, i_valid):
+                continue
+            idx = names.get(re.sub(r"\s+", "", r[i_name]))
+            b, v = _num(r[i_ball]), _num(r[i_valid])
+            if idx is None:
+                strangers.append(r[i_name])
+                continue
+            if not isinstance(b, int) or not isinstance(v, int) or v < 0 or b < v:
+                continue
+            matched += 1
+            if self.vseen.get(idx) != [b, v]:
+                self.vseen[idx] = [b, v]
+                q = self.pages[f"village:{idx}"]
+                q["tries"] = 0                     # a new line: the count page gets its four tries again
+                q.pop("behind", None)
+        if (strangers or matched < len(names)) and not p.get("noted"):
+            p["noted"] = True
+            if sum(1 for q in self.pages.values() if q.get("noted")) <= 15:
+                self.log("NOTE overview", p["name"], f"matches {matched} of {len(names)} villages; names not in the roster: {strangers[:6]}", p["url"])
+        return matched > 0
+
+    def _village_followup(self, p):
+        """A village page that is still behind its line on the township's overview page is asked for again soon."""
+        want = self.vseen.get(p["idx"])
+        row = self.rows["village"][p["idx"]]
+        have = sum(row[2:]) if row else 0
+        if want and want[1] > have:
+            if p.get("tries", 0) < 4:
+                p["tries"] = p.get("tries", 0) + 1
+                p["due"] = time.time() + RETRY_AFTER
+                p["prio_next"] = TRIGGER_PRIO
+                p["hot"] = True
+                self.stats["retry"] += 1
+                return
+            p.pop("hot", None)
+            if not p.get("behind"):
+                p["behind"] = True
+                self.stats["behind"] += 1
+                if self.stats["behind"] <= 10:
+                    self.log("NOTE village page still behind its overview line after 4 tries:", p["name"], "overview valid", want[1], "page", have, p["url"])
+            return
+        p["tries"] = 0
+        p.pop("behind", None)
+        p.pop("hot", None)
 
     def open_kind(self, k):
         self.open[k] = True
@@ -430,6 +722,9 @@ class Recorder:
         self.log(f"count pages of {k} are published — {n + SENTINELS} pages scheduled")
 
     def _finished(self, p):
+        if p["cls"] == "village_idx":
+            rows = self.rows["village"]
+            return all(rows[i] and rows[i][1] and rows[i][0] >= rows[i][1] for i in self.vmap[p["town"]].values())
         if p["kind"] == "ref":
             d = self.ref.get(p["key"])
             return bool(d and d["electors"] and d["done_el"] >= d["electors"])
@@ -439,6 +734,8 @@ class Recorder:
     def _take_ref(self, p, text):
         d = parse_ref(text)
         bad = check_ref(d)
+        if not bad and not self.simulated and stale(d["time"]):
+            bad = [f"資料更新時間 {d['time']!r} is not from this count"]
         if bad:
             self.warn["ref"][p["key"]] = p["name"]
             self.log("REJECTED ref", p["name"], "; ".join(bad))
@@ -461,12 +758,29 @@ class Recorder:
         race = self.defs[k]["races"][i]
         parsed = parse_votes_page(text)
         votes, elected, problems = check_votes(parsed, race["c"])
+        if not problems and not self.simulated and stale(parsed["time"]):
+            problems = [f"資料更新時間 {parsed['time']!r} is not from this count (a page left over from a rehearsal?)"]
         if problems:
             self.warn[k][i] = p["name"]
             if len(self.warn[k]) <= 12 or self.stats["rejected"] % 100 == 0:
                 self.log("REJECTED", k, p["name"], "; ".join(problems)[:240])
             return False
         self.warn[k].pop(i, None)
+        # format watch: anything the pages start to carry that was not there at 16:00 is written to the log once
+        seen = self.format_seen.setdefault(k, {"headers": set(), "unknown": set(), "marks": 0, "legend": set()})
+        if tuple(parsed["headers"]) not in seen["headers"]:
+            seen["headers"].add(tuple(parsed["headers"]))
+            self.log("HEADERS", k, parsed["headers"], p["url"])
+        if parsed["legend"] and str(parsed["legend"]) not in seen["legend"]:
+            seen["legend"].add(str(parsed["legend"]))
+            self.log("LEGEND", k, parsed["legend"], "|", parsed["foot"][:160], p["url"])
+        if parsed["marks"] and seen["marks"] < 6:
+            seen["marks"] += 1
+            self.log("MARK SEEN", k, p["name"], parsed["marks"], "-> elected", [race["c"][x][1] for x in elected], p["url"])
+        for u in parsed["unknown"]:
+            if u not in seen["unknown"] and len(seen["unknown"]) < 40:
+                seen["unknown"].add(u)
+                self.log("UNKNOWN MARK", k, p["name"], repr(u), p["url"])
         prev = self.rows[k][i]
         done = parsed["done"] if parsed["done"] is not None else (prev[0] if prev else 0)
         total = parsed["total"] if parsed["total"] is not None else (prev[1] if prev else 0)
@@ -514,8 +828,10 @@ class Recorder:
     def ref_frame(self, stamp):
         """A frame is written when a full round of the nation + 22 county pages has been read."""
         top = [self.ref.get(u["key"]) for u in self.ref_top]
-        if any(x is None for x in top) or not self.started["ref"]:
+        if any(x is None for x in top):
             return
+        if not self.started["ref"] and (self.simulated or now() < COUNT_START):
+            return          # before the count there is no frame; after 16:00 an all-zero frame is real information ("nothing reported yet")
         n = top[0]
         frame = {"ts": stamp.isoformat(timespec="seconds"),
                  "n": [n["done_el"], n["electors"], n["yes"], n["no"], n["valid"], n["invalid"], n["ballots"]],
@@ -526,7 +842,8 @@ class Recorder:
             for ti, t in enumerate(cd["towns"]):
                 x = self.ref["T%d" % ti]
                 per[t["g"]].append([x["yes"], x["no"]])
-            frame["t"] = per
+            if per != next((f["t"] for f in reversed(self.ref_frames) if "t" in f), None):
+                frame["t"] = per               # the page carries the latest township numbers forward, so an unchanged set is not repeated
             self.ref_round["town_fresh"] = False
         last = self.ref_frames[-1] if self.ref_frames else None
         if last and last["n"] == frame["n"] and last["r"] == frame["r"] and "t" not in frame:
@@ -599,7 +916,7 @@ class Recorder:
             else:
                 rows = self.rows[k]
                 parts.append(f"{k} {sum(1 for r in rows if r)}/{len(rows)} done {sum(1 for r in rows if r and r[1] and r[0] >= r[1])}")
-        self.log(f"publish [{','.join(wrote) or '-'}] | req {s['req']} ok {s['ok']} same {s['same']} 404 {s['404']} rejected {s['rejected']} err {s['err']} | " + " | ".join(parts))
+        self.log(f"publish [{','.join(wrote) or '-'}] | req {s['req']} ok {s['ok']} same {s['same']} 404 {s['404']} rejected {s['rejected']} err {s['err']} trig {s['trig']} retry {s['retry']} behind {s['behind']} | " + " | ".join(parts))
         if wrote and self.a.push:
             self.git_push(f"live-all {stamp.strftime('%H:%M')}: " + ", ".join(wrote))
         return wrote
@@ -628,7 +945,7 @@ class Recorder:
             status, text, _ = http_get(f"{self.a.base_ref}/F1/question.html")
             if status == 200:
                 m = re.search(r'<div id="vote-table-content">(.*?)</div>', text, re.S)
-                self.question = re.sub(r"\s+", "", cec._text(m.group(1))) if m else None
+                self.question = re.sub(r"\s+", "", _text(m.group(1))) if m else None
         except Exception as e:
             self.log("could not read the referendum question:", str(e)[:100])
 
@@ -643,7 +960,11 @@ class Recorder:
                 continue
             if p["kind"] != "ref" and not self.open[p["kind"]] and not p.get("sentinel"):
                 continue                           # scheduled by open_kind() once the kind's pages exist
-            heaps.setdefault(SCHEDULE[p["cls"]][0], []).append((p["due"], pid))
+            # the few sentinel pages of a kind that is not open yet go first, so a restart does not delay that kind
+            prio = 0 if (p["kind"] != "ref" and not self.open[p["kind"]]) else SCHEDULE[p["cls"]][0]
+            heaps.setdefault(prio, []).append((p["due"], pid))
+        for prio in {v[0] for v in SCHEDULE.values()}:
+            heaps.setdefault(prio, [])
         for h in heaps.values():
             heapq.heapify(h)
         if not self.simulated and not a.init and now() < COUNT_START:
@@ -656,8 +977,14 @@ class Recorder:
             t = time.time()
             for h in heaps.values():               # everything is due from now on, in its original order
                 h[:] = [(t + i * 0.001, pid) for i, (_, pid) in enumerate(sorted(h))]
+                for due, pid in h:
+                    self.pages[pid]["due"] = due
                 heapq.heapify(h)
             self.log("polls are closed — starting")
+        if self.vseen and self.open.get("village"):
+            n = sum(self._chase(town) for town in self.vmap)
+            if n:
+                self.log(f"{n} village pages are behind their overview line — they are fetched ahead of the sweep")
         last_req, next_pub = 0.0, time.time() + (a.publish if not a.once else 1e12)
         try:
             while True:
@@ -674,8 +1001,12 @@ class Recorder:
                 pid = None
                 for prio in sorted(heaps):
                     h = heaps[prio]
-                    if h and (a.once or h[0][0] <= t):
-                        pid = heapq.heappop(h)[1]
+                    while h and (a.once or h[0][0] <= t):
+                        due, cand = heapq.heappop(h)
+                        if due == self.pages[cand]["due"]:      # an entry whose page has been rescheduled since is dropped
+                            pid = cand
+                            break
+                    if pid is not None:
                         break
                 if pid is None:
                     if a.once:
@@ -689,7 +1020,7 @@ class Recorder:
                 self.visit(pid)
                 p = self.pages[pid]
                 if not a.once or 0 < p.get("failed", 0) < 3:        # in --once mode a page that failed is tried again, up to 3 times
-                    heapq.heappush(heaps[SCHEDULE[p["cls"]][0]], (p["due"], pid))
+                    heapq.heappush(heaps[p.pop("prio_next", SCHEDULE[p["cls"]][0])], (p["due"], pid))
         except Blocked as e:
             self.blocked = str(e)
             self.log("BLOCKED —", e, "— stopping; not trying any other way in")
@@ -704,12 +1035,14 @@ class Recorder:
 
 def probe(a):
     kind, _, which = a.probe.partition(":")
+    if kind != "ref" and a.base_local == REAL_LOCAL and now() < COUNT_START:
+        raise SystemExit("polls are still open — count pages are not read before 16:00")
     if kind == "url":                      # --probe url:ST/63000010000000000  -> any page of the local-election site, as parsed tables
         url = f"{a.base_local}/{which}.html"
         status, text, etag = http_get(url)
         print("URL", url, "HTTP", status, "bytes", len(text), "etag", etag)
         if status == 200:
-            p = cec.parse_fragment(text)
+            p = read_fragment(text)
             print("TITLE   ", p["title"])
             print("SUBTITLE", p["subtitle"])
             print("FOOTER  ", p["footer_left"], "|", p["footer_right"])
@@ -740,7 +1073,7 @@ def probe(a):
     print("URL", url, "HTTP", status, "bytes", len(text), "etag", etag)
     if status != 200:
         return
-    p = cec.parse_fragment(text)
+    p = read_fragment(text)
     print("TITLE   ", p["title"])
     print("SUBTITLE", p["subtitle"])
     print("FOOTER  ", p["footer_left"], "|", p["footer_right"])
@@ -748,8 +1081,12 @@ def probe(a):
         print("HEADERS ", t["headers"])
         for row in t["rows"][:30]:
             print("   ", row)
+    print("HEAD    ", p["head"])
+    print("FOOT    ", p["foot"])
     v = parse_votes_page(text)
     print("PARSED  ", json.dumps(v, ensure_ascii=False)[:1200] if v else None)
+    if v:
+        print("PROGRESS", v["done"], "/", v["total"], "| SEATS", v["seats"], "| TIME", v["time"], "| MARKS", v["marks"], "| UNKNOWN", v["unknown"], "| LEGEND", v["legend"])
     print("CHECK   ", check_votes(v, race["c"]))
     if a.save:
         os.makedirs(a.save, exist_ok=True)
@@ -769,6 +1106,7 @@ def main():
     ap.add_argument("--once", action="store_true", help="visit every page once, publish, stop")
     ap.add_argument("--init", action="store_true", help="before the count: read the referendum pages once, write every output file in its 'not started' state, stop")
     ap.add_argument("--speed", type=float, default=1.0, help="testing only: divide every waiting time by this")
+    ap.add_argument("--no-overview", action="store_true", help="do not read the 村里長選舉概況 pages; village pages are then only swept one after another")
     ap.add_argument("--probe")
     ap.add_argument("--save")
     ap.add_argument("--base-local", default=REAL_LOCAL)
@@ -785,6 +1123,7 @@ def main():
             raise SystemExit("--speed is for local test servers only")
         for k, (prio, period, slow) in list(SCHEDULE.items()):
             SCHEDULE[k] = (prio, period / a.speed, slow / a.speed)
+        globals()["RETRY_AFTER"] = RETRY_AFTER / a.speed
     Recorder(a).run()
 
 

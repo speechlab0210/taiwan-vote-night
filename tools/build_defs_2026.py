@@ -15,9 +15,10 @@ File layout (kept compact because the village file has 7,781 races):
    races:[{g, t:[townIdx], name, tag?, y?, v?, lon, lat, c:[[no, name, partyIdx, female(0/1)], ...]}]}
 `ver` is a hash of the content; the live file repeats it so the page can tell when the two do not match.
 """
-import argparse, hashlib, json, math, os, sys
+import argparse, hashlib, json, math, os, re, sys
 
 sys.stdout.reconfigure(encoding="utf-8")
+PLACEHOLDER = re.compile(r".零[一二三四五六七八九十]")      # names of the rehearsal candidates (see `left_out` below)
 ORDER = ["63000", "65000", "68000", "66000", "67000", "64000", "10017", "10018", "10004", "10005", "10007",
          "10008", "10009", "10020", "10010", "10013", "10002", "10015", "10014", "10016", "09020", "09007"]
 META = {
@@ -57,6 +58,12 @@ def main():
         src = json.load(open(os.path.join(a.rosters, kind + ".json"), encoding="utf-8"))
         units = sorted(src["units"], key=lambda u: (ORDER.index(u["county"]), u["code"][7:10], u["code"][5:7], u["code"][10:13])) \
             if kind in ("rep", "village") else sorted(src["units"], key=lambda u: (ORDER.index(u["county"]), u["code"]))
+        # Rehearsal leftovers. On 2026-11-28 five village pages of the source site still carried data from a
+        # rehearsal on 11/13: every candidate is named 「○零一」「○零二」, the votes are made up, 資料更新時間 says
+        # 11/13, and the township's 選舉概況 page does not list the village. They are not results of this
+        # election, so these races are left out (their names are kept in `leftOut` for the page to mention).
+        left_out = [u for u in units if u["cands"] and all(PLACEHOLDER.fullmatch(c[1].strip()) for c in u["cands"])]
+        units = [u for u in units if not (u["cands"] and all(PLACEHOLDER.fullmatch(c[1].strip()) for c in u["cands"]))]
         counts = {}
         for u in units:
             for c in u["cands"]:
@@ -129,6 +136,7 @@ def main():
             races.append(race)
         doc = {"type": kind, "title": src["title"], "date": "2026-11-28", **META[kind], "parties": parties, "groups": groups,
                "towns": towns, "races": races, "fallbackPositions": len(nofind),
+               **({"leftOut": [u["cname"] + (u["towns"][0]["name"] if u["towns"] else "") + u["name"] for u in left_out]} if left_out else {}),
                "source": {"name": "中央選舉委員會 計票資訊查詢網站（候選人簡歷）", "url": "https://vote.cec.gov.tw/",
                           "license": "政府資料開放授權條款－第1版", "generated": src["generated"]}}
         ver = hashlib.sha1(json.dumps(doc, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:10]
@@ -139,6 +147,8 @@ def main():
         print(f"{kind}: ver {ver}, groups {len(groups)}, towns {len(towns)}, races {len(races)}, candidates {ncand}, "
               f"parties {len(parties)}, positions not found {len(nofind)}, {os.path.getsize(path) / 1024:.0f} KB")
         print("   parties:", "、".join(f"{p}×{counts[p]}" for p in parties[:12]), "…" if len(parties) > 12 else "")
+        if left_out:
+            print("   LEFT OUT (rehearsal data on the source site):", "、".join(doc.get("leftOut", [])))
         if nofind:
             print("   no 2022 position (placed by township):", "、".join(nofind[:12]), "…" if len(nofind) > 12 else "")
 
