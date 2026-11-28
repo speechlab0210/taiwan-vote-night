@@ -946,7 +946,10 @@ const openAbout = () => { $('#about-body').innerHTML = aboutHtml(); $('#about').
 $('#btn-about').addEventListener('click', openAbout);
 $('#btn-legend').addEventListener('click', openAbout);
 $('#tab-live').addEventListener('click', () => useKind(S.kind));
-$('#kinds').addEventListener('click', e => { const b = e.target.closest('button[data-k]'); if (b) useKind(b.dataset.k); });
+$('#kinds').addEventListener('click', e => {
+  const b = e.target.closest('button[data-k]');
+  if (b && !(S.dsKey === 'demo' && b.dataset.k === 'mayor')) useKind(b.dataset.k);      // the 2022 replay is already the mayors
+});
 $('#tab-demo').addEventListener('click', () => { useDataset('demo'); if (!S.reduce) play(true); else { S.tau = 1; $('#slider').value = 1000; evaluate(); } });
 $('#chips').addEventListener('click', e => { const b = e.target.closest('.chip'); if (b) select(+b.dataset.i === S.sel ? -1 : +b.dataset.i, true); });
 window.addEventListener('resize', layout);

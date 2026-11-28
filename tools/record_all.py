@@ -281,6 +281,14 @@ class Recorder:
         self.heaps = {}
         self._build_pages()
         self._load_state()
+        # seats per race, when they were collected separately (<state>/seats-<kind>.json = {"race index": seats})
+        for k in self.defs:
+            sp = os.path.join(self.state_dir, f"seats-{k}.json") if self.state_dir else None
+            if sp and os.path.exists(sp):
+                extra = {int(i): int(v) for i, v in json.load(open(sp, encoding="utf-8")).items() if int(v) > 0}
+                if any(self.seats[k].get(i) != v for i, v in extra.items()):
+                    self.seats[k].update(extra)
+                    self.dirty.add(k)
         # a kind is "open" once one of its count pages has answered; until then only a few sentinel pages are tried
         self.open = {k: bool(self.started.get(k)) for k in self.defs}
 
@@ -696,6 +704,23 @@ class Recorder:
 
 def probe(a):
     kind, _, which = a.probe.partition(":")
+    if kind == "url":                      # --probe url:ST/63000010000000000  -> any page of the local-election site, as parsed tables
+        url = f"{a.base_local}/{which}.html"
+        status, text, etag = http_get(url)
+        print("URL", url, "HTTP", status, "bytes", len(text), "etag", etag)
+        if status == 200:
+            p = cec.parse_fragment(text)
+            print("TITLE   ", p["title"])
+            print("SUBTITLE", p["subtitle"])
+            print("FOOTER  ", p["footer_left"], "|", p["footer_right"])
+            for t in p["tables"]:
+                print("HEADERS ", t["headers"])
+                for row in t["rows"][:40]:
+                    print("   ", row)
+            if a.save:
+                os.makedirs(a.save, exist_ok=True)
+                open(os.path.join(a.save, which.replace("/", "_") + ".html"), "w", encoding="utf-8").write(text)
+        return
     if kind == "ref":
         code = (which or "0" * 5).ljust(17, "0")
         url = f"{a.base_ref}/F1/{code}.html"
