@@ -17,7 +17,7 @@ What it does each cycle:
 
 Create a file named STOP in <state> to end the loop cleanly.
 """
-import argparse, datetime, gzip, json, os, subprocess, sys, time
+import argparse, datetime, gzip, json, os, re, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cec_live as cec
@@ -60,6 +60,11 @@ def check_page(parsed, roster):
         votes.append(v)
     if problems:
         return None, problems
+    # The Commission's site still carries a few rehearsal pages from before election day (fake numbers, an old
+    # 資料更新時間). A page whose own data time is not from the count (11/28–11/30) is not accepted.
+    stamp = parsed.get("time") or ""
+    if stamp and not re.match(r"\s*11/(28|29|30)\b", stamp):
+        return None, [f"page data time {stamp!r} is not from the count — rehearsal leftovers are not accepted"]
     d, t = parsed.get("done"), parsed.get("total")
     if d is not None and t is not None and (d < 0 or d > t):
         return None, [f"stations done {d} > total {t}"]
@@ -126,6 +131,9 @@ def build_output(defn, frames, status, updated, warnings):
     }
 
 
+_PUSH = None
+
+
 def git_push(repo, message, state):
     try:
         subprocess.run(["git", "-C", repo, "add", "2026.json"], check=True, capture_output=True, timeout=60)
@@ -133,10 +141,15 @@ def git_push(repo, message, state):
         if diff.returncode == 0:
             return True
         subprocess.run(["git", "-C", repo, "commit", "-q", "-m", message], check=True, capture_output=True, timeout=60)
-        p = subprocess.run(["git", "-C", repo, "push", "-q", "origin", "live"], capture_output=True, timeout=120)
-        if p.returncode != 0:
-            log(state, "PUSH FAILED", p.stderr.decode("utf-8", "replace")[:200])
-            return False
+        # push in the background: a slow push must not hold up the next round of reading. If the previous push
+        # is still running, this commit goes out with the next one.
+        global _PUSH
+        if _PUSH is not None and _PUSH.poll() is None:
+            return True
+        if _PUSH is not None and _PUSH.returncode != 0:
+            log(state, "PUSH FAILED (previous push exit code %s) — retrying with this round" % _PUSH.returncode)
+        _PUSH = subprocess.Popen(["git", "-C", repo, "push", "-q", "origin", "live"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return True
     except Exception as e:
         log(state, "PUSH ERROR", str(e)[:200])

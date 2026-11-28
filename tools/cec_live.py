@@ -10,11 +10,13 @@ Page address:  <base>/<prefix>/<c:5><y:2><d:3><v:3><b:4>.html
   c county code, y constituency (00 for mayors), d district, v village, b polling station
 """
 import html as _html
+import http.client
 import json
 import re
 import ssl
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 BASE = "https://vote.cec.gov.tw/2026-local/zh-TW"
@@ -28,23 +30,40 @@ except Exception:  # pragma: no cover
     _CTX = ssl.create_default_context()
 
 
+_CONNS = {}   # one kept-alive HTTPS connection per host: no new TLS handshake for every page (kinder to the server)
+
+
 def fetch(url, timeout=25, etag=None, retries=2):
-    """GET a URL. Returns (status, text, etag). status 304 when unchanged, 404 when the page does not exist yet."""
+    """GET a URL over a reused connection. Returns (status, text, etag).
+    status 304 when unchanged, 404 when the page does not exist yet, 403 when refused (never retried)."""
+    u = urllib.parse.urlsplit(url)
+    path = u.path + ("?" + u.query if u.query else "")
+    headers = {"User-Agent": UA, "Accept-Encoding": "identity", "Connection": "keep-alive"}
+    if etag:
+        headers["If-None-Match"] = etag
     last = None
     for attempt in range(retries + 1):
-        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Encoding": "identity"})
-        if etag:
-            req.add_header("If-None-Match", etag)
+        conn = _CONNS.get(u.netloc)
+        if conn is None:
+            conn = _CONNS[u.netloc] = http.client.HTTPSConnection(u.netloc, timeout=timeout, context=_CTX)
         try:
-            with urllib.request.urlopen(req, timeout=timeout, context=_CTX) as r:
-                return r.status, r.read().decode("utf-8", "replace"), r.headers.get("ETag")
-        except urllib.error.HTTPError as e:
-            if e.code in (304, 404, 403):
-                return e.code, "", etag
+            conn.request("GET", path, headers=headers)
+            r = conn.getresponse()
+            body = r.read()            # always drain, or the connection cannot be reused
+            if r.status == 200:
+                return 200, body.decode("utf-8", "replace"), r.getheader("ETag")
+            if r.status in (304, 404, 403):
+                return r.status, "", etag
+            last = RuntimeError(f"HTTP {r.status}")
+        except Exception as e:  # timeouts, resets, a connection the server closed
             last = e
-        except Exception as e:  # timeouts, resets
-            last = e
-        time.sleep(1.5 * (attempt + 1))
+        try:
+            conn.close()
+        except Exception:
+            pass
+        _CONNS.pop(u.netloc, None)
+        if attempt < retries:
+            time.sleep(0.5 if attempt == 0 else 2.0)
     raise RuntimeError(f"fetch failed: {url}: {last}")
 
 
