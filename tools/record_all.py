@@ -23,7 +23,7 @@ Create a file named STOP in <state> to end the loop cleanly. State is saved, so 
 """
 import argparse, datetime, gzip, heapq, json, os, re, ssl, subprocess, sys, time
 import html as _html
-import urllib.error, urllib.request
+import http.client, urllib.error, urllib.parse, urllib.request
 
 UA = "Mozilla/5.0 (compatible; open-data-reader)"      # the same agent string as tools/cec_live.py; no personal details
 
@@ -38,7 +38,7 @@ SCHEDULE = {"ref_top": (0, 300, 600), "township": (1, 900, 3600), "council": (1,
             "ref_town": (2, 1200, 3600), "rep": (2, 1800, 5400), "village": (3, 1500, 7200),
             # 村里長選舉概況 (one page per township, 368 in all): it lists every village's valid votes, so the
             # recorder can tell which of the 7,781 village pages have new numbers and fetch those first.
-            "village_idx": (2, 600, 3600)}
+            "village_idx": (1, 600, 3600)}
 TRIGGER_PRIO = 2          # a village page that the overview says has changed is fetched at this priority
 RETRY_AFTER = 75          # seconds before a village page that is still behind its overview line is asked for again
 REF_NO = 22
@@ -60,20 +60,43 @@ def now():
     return datetime.datetime.now(TPE)
 
 
+_CONN = {}        # (scheme, host) -> a connection that is kept open
+
+
 def http_get(url, etag=None, timeout=12):
-    """(status, text, etag). 200, 304 and 404 are normal answers; 403/429 raise Blocked; other trouble raises."""
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Encoding": "identity"})
+    """(status, text, etag). 200, 304 and 404 are normal answers; 403/429 raise Blocked; other trouble raises.
+    One connection per host is kept open and reused: a new TLS handshake for every page costs the server more
+    than the page itself, and made each request take longer than the pause between requests."""
+    u = urllib.parse.urlsplit(url)
+    key = (u.scheme, u.netloc)
+    headers = {"User-Agent": UA, "Accept-Encoding": "identity", "Connection": "keep-alive"}
     if etag:
-        req.add_header("If-None-Match", etag)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout, context=_CTX if url.startswith("https") else None) as r:
-            return r.status, r.read().decode("utf-8", "replace"), r.headers.get("ETag")
-    except urllib.error.HTTPError as e:
-        if e.code in (304, 404):
-            return e.code, "", etag
-        if e.code in (403, 429):
-            raise Blocked(f"HTTP {e.code} for {url}")
-        raise
+        headers["If-None-Match"] = etag
+    path = u.path + ("?" + u.query if u.query else "")
+    for attempt in (0, 1):
+        conn = _CONN.get(key)
+        if conn is None:
+            conn = http.client.HTTPSConnection(u.netloc, timeout=timeout, context=_CTX) if u.scheme == "https" \
+                else http.client.HTTPConnection(u.netloc, timeout=timeout)
+            _CONN[key] = conn
+        try:
+            conn.request("GET", path, headers=headers)
+            r = conn.getresponse()
+            body = r.read()
+            status, new_etag = r.status, r.getheader("ETag")
+        except (http.client.HTTPException, OSError):
+            conn.close()
+            _CONN.pop(key, None)
+            if attempt == 0:
+                continue          # the server had closed the kept connection: open a new one and ask once more
+            raise
+        if status == 200:
+            return 200, body.decode("utf-8", "replace"), new_etag
+        if status in (304, 404):
+            return status, "", etag
+        if status in (403, 429):
+            raise Blocked(f"HTTP {status} for {url}")
+        raise RuntimeError(f"HTTP {status} for {url}")
 
 
 # ---------------------------------------------------------------- parsing
@@ -181,7 +204,7 @@ COUNT_DAYS = {(11, 28), (11, 29), (11, 30)}
 
 def stale(page_time):
     """True when a page's 資料更新時間 is not from the count. On 2026-11-28 the source site still served five
-    village pages left over from a rehearsal (資料更新時間 11/13 17:31, made-up names and votes): a page is only
+    village pages that were rehearsal leftovers (資料更新時間 11/13 17:31, made-up names and votes): a page is only
     used when its own time stamp says it was written during this count."""
     m = re.match(r"\s*(\d{1,2})/(\d{1,2})\b", page_time or "")
     return not m or (int(m.group(1)), int(m.group(2))) not in COUNT_DAYS
@@ -440,6 +463,9 @@ class Recorder:
         self.warn = {k: {} for k in list(self.defs) + ["ref"]}
         self.changes = {k: {} for k in self.defs}
         self.format_seen = {}
+        self._saved_at = 0.0       # when the state file was last written in full
+        self._push = None          # the upload that is running in the background, if any
+        self.unpushed = False      # a commit that has not been handed to an upload yet
         self.vmap = {}             # town index -> {village name: race index}
         self.vseen = {}            # race index -> [ballots, valid votes] last read on the township's overview page
         self.stats = {"req": 0, "ok": 0, "same": 0, "404": 0, "rejected": 0, "err": 0, "trig": 0, "retry": 0, "behind": 0}
@@ -541,17 +567,9 @@ class Recorder:
         self.log(f"state restored: ref pages {len(self.ref)}, ref frames {len(self.ref_frames)}, " +
                  ", ".join(f"{k} {sum(1 for r in v if r)}/{len(v)}" for k, v in self.rows.items()))
 
-    def _save_state(self):
+    def _save_state(self, full=True):
         if not self.state_dir:
             return
-        s = {"vers": {k: d["ver"] for k, d in self.defs.items()}, "simulated": self.simulated, "parser": PARSER_VERSION,
-             "pages": {pid: p["etag"] for pid, p in self.pages.items() if p["etag"]},
-             "due": {pid: round(p["due"], 1) for pid, p in self.pages.items()},
-             "rows": self.rows, "elected": self.elected, "seats": self.seats, "hist": self.hist,
-             "started": self.started, "ref": self.ref, "question": self.question, "vseen": self.vseen}
-        tmp = self._state_path() + ".tmp"
-        json.dump(s, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
-        os.replace(tmp, self._state_path())
         if self.raw_buf:
             with gzip.open(os.path.join(self.state_dir, "raw", now().strftime("%Y%m%d-%H") + ".jsonl.gz"), "at", encoding="utf-8") as f:
                 for item in self.raw_buf:
@@ -562,6 +580,17 @@ class Recorder:
                 with open(os.path.join(self.state_dir, f"changes-{k}.jsonl"), "a", encoding="utf-8") as f:
                     f.write(json.dumps({"ts": now().isoformat(timespec="seconds"), "r": ch}, ensure_ascii=False, separators=(",", ":")) + "\n")
                 self.changes[k] = {}
+        if not full and time.time() - self._saved_at < 280:
+            return                              # the big state file is written every five minutes or so, and always on the way out
+        self._saved_at = time.time()
+        s = {"vers": {k: d["ver"] for k, d in self.defs.items()}, "simulated": self.simulated, "parser": PARSER_VERSION,
+             "pages": {pid: p["etag"] for pid, p in self.pages.items() if p["etag"]},
+             "due": {pid: round(p["due"], 1) for pid, p in self.pages.items()},
+             "rows": self.rows, "elected": self.elected, "seats": self.seats, "hist": self.hist,
+             "started": self.started, "ref": self.ref, "question": self.question, "vseen": self.vseen}
+        tmp = self._state_path() + ".tmp"
+        json.dump(s, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, self._state_path())
 
     def log(self, *a):
         line = now().strftime("%H:%M:%S") + " " + " ".join(str(x) for x in a)
@@ -759,7 +788,7 @@ class Recorder:
         parsed = parse_votes_page(text)
         votes, elected, problems = check_votes(parsed, race["c"])
         if not problems and not self.simulated and stale(parsed["time"]):
-            problems = [f"資料更新時間 {parsed['time']!r} is not from this count (a page left over from a rehearsal?)"]
+            problems = [f"資料更新時間 {parsed['time']!r} is not from this count (a rehearsal leftover?)"]
         if problems:
             self.warn[k][i] = p["name"]
             if len(self.warn[k]) <= 12 or self.stats["rejected"] % 100 == 0:
@@ -888,7 +917,7 @@ class Recorder:
             doc["simulated"] = True
         return doc
 
-    def publish(self, force=False):
+    def publish(self, force=False, final=False):
         stamp = now()
         if "ref" in self.kinds and len(self.ref_round["top"]) >= len(self.ref_top):
             self.ref_frame(stamp)
@@ -906,7 +935,7 @@ class Recorder:
                 os.replace(tmp, path)
                 wrote.append(k)
         self.dirty -= set(wrote)
-        self._save_state()
+        self._save_state(full=force or final)
         s = self.stats
         parts = []
         for k in self.kinds:
@@ -917,21 +946,36 @@ class Recorder:
                 rows = self.rows[k]
                 parts.append(f"{k} {sum(1 for r in rows if r)}/{len(rows)} done {sum(1 for r in rows if r and r[1] and r[0] >= r[1])}")
         self.log(f"publish [{','.join(wrote) or '-'}] | req {s['req']} ok {s['ok']} same {s['same']} 404 {s['404']} rejected {s['rejected']} err {s['err']} trig {s['trig']} retry {s['retry']} behind {s['behind']} | " + " | ".join(parts))
-        if wrote and self.a.push:
-            self.git_push(f"live-all {stamp.strftime('%H:%M')}: " + ", ".join(wrote))
+        if self.a.push and (wrote or self.unpushed or self._push is not None):
+            self.git_push(f"live-all {stamp.strftime('%H:%M')}: " + (", ".join(wrote) or "upload"), wait=final)
         return wrote
 
-    def git_push(self, message):
+    def git_push(self, message, wait=False):
+        """Commit the output files, then upload them in the background: an upload can take a minute or two on a
+        busy evening, and the recorder reads one page at a time, so it must not stand still for that long."""
         repo = self.a.push
         try:
-            subprocess.run(["git", "-C", repo, "add", "-A", "."], check=True, capture_output=True, timeout=60)
-            if subprocess.run(["git", "-C", repo, "diff", "--cached", "--quiet"], timeout=60).returncode == 0:
-                return True
-            subprocess.run(["git", "-C", repo, "commit", "-q", "-m", message], check=True, capture_output=True, timeout=60)
-            p = subprocess.run(["git", "-C", repo, "push", "-q", "origin", "live-all"], capture_output=True, timeout=180)
-            if p.returncode != 0:
-                self.log("PUSH FAILED", p.stderr.decode("utf-8", "replace")[:200])
-                return False
+            subprocess.run(["git", "-C", repo, "add", "-A", "."], check=True, capture_output=True, timeout=120)
+            if subprocess.run(["git", "-C", repo, "diff", "--cached", "--quiet"], timeout=120).returncode != 0:
+                subprocess.run(["git", "-C", repo, "commit", "-q", "-m", message], check=True, capture_output=True, timeout=120)
+                self.unpushed = True
+            prev = self._push
+            if prev is not None:
+                if prev.poll() is None:
+                    if not wait:
+                        return True                # still uploading: this commit goes out with the next upload
+                    prev.wait(timeout=300)
+                if prev.returncode not in (0, None):
+                    self.log("PUSH FAILED (exit %s) — the next upload carries these files too" % prev.returncode)
+                    self.unpushed = True
+                self._push = None
+            if self.unpushed:
+                self._push = subprocess.Popen(["git", "-C", repo, "push", "-q", "origin", "live-all"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.unpushed = False
+                if wait:
+                    self._push.wait(timeout=300)
+                    if self._push.returncode != 0:
+                        self.log("PUSH FAILED (exit %s)" % self._push.returncode)
             return True
         except Exception as e:
             self.log("PUSH ERROR", str(e)[:200])
@@ -1026,7 +1070,7 @@ class Recorder:
             self.log("BLOCKED —", e, "— stopping; not trying any other way in")
         except KeyboardInterrupt:
             self.log("interrupted")
-        self.publish(force=True)
+        self.publish(force=True, final=True)
 
     def board_done(self, k):
         rows = self.rows[k]
