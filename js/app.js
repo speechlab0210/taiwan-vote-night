@@ -153,7 +153,7 @@ function normalizeLive(raw) {
   ds.regions = ds.races;
   // the referendum file never shows numbers before the polls close (test files are flagged "simulated")
   const hold = ds.isRef && !raw.simulated && Date.now() < COUNT_START;
-  ds.frames = (hold ? [] : raw.frames || []).map(f => ({ ts: Date.parse(f.ts), label: f.ts.slice(11, 16), r: f.r, t: f.t || null, n: f.n || null }));
+  ds.frames = (hold ? [] : raw.frames || []).map(f => ({ ts: Date.parse(f.ts), label: f.ts.slice(11, 16), day: f.ts.slice(5, 10).replace('-', '/'), r: f.r, t: f.t || null, n: f.n || null }));
   ds.lights = [];
   ds.races.forEach((r, ri) => (r.towns || []).forEach((t, ti) => {
     if (t.lon == null) return;
@@ -433,12 +433,13 @@ function renderUI() {
   const ml = $('#modeline');
   if (live) {
     const fi = frameIndex(ds), f = fi >= 0 ? ds.frames[fi] : null, latest = fi === ds.frames.length - 1;
-    $('#clock').textContent = f ? f.label + (latest ? '（最新）' : '') : '';
+    const record = ds.final || ds.raw.status === 'done';      // after the count the record spans two dates: show the date too
+    $('#clock').textContent = !f ? '' : record ? f.day + ' ' + f.label : f.label + (latest ? '（最新）' : '');
     ml.className = 'live';
     const stale = !ds.final && ds.raw.status === 'counting' && ds.updated && Date.now() - Date.parse(ds.updated) > 12 * 60000;
     ml.textContent = ds.raw.simulated ? '模擬測試資料｜不是真的開票數字'
       : !ds.frames.length ? (Date.now() >= Date.parse('2026-11-28T16:00:00+08:00') ? '2026｜票數還沒接上。這裡不放預測，也不放民調' : '2026｜還沒開始開票。這裡不放預測，也不放民調')
-      : ds.final || ds.raw.status === 'done' ? '2026 開票實錄｜每一格都是當晚實際向中選會網站取得的數字，可以拖時間軸回放'
+      : ds.final || ds.raw.status === 'done' ? '2026 開票實錄｜每一格都是當晚實際向中選會網站取得的數字（右邊是那一格取得的時間），可以拖時間軸回放'
       : stale ? `注意｜資料從 ${ds.updated.slice(11, 16)} 之後沒有更新，最新票數請看中選會網站`
       : `即時｜每隔幾分鐘向中選會網站取一次資料${ds.updated ? '，最後取得 ' + ds.updated.slice(11, 19) : ''}${ds.raw.sourceTime ? '（中選會資料時間 ' + ds.raw.sourceTime.slice(-5) + '）' : ''}`;
     ml.classList.toggle('warn', !!stale || !!ds.raw.simulated);
