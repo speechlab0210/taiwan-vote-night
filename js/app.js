@@ -151,7 +151,9 @@ function normalizeLive(raw) {
   const ds = { id: raw.id, kind: 'frames', raw, title: raw.title, final: !!raw.final, insets, status: raw.status || 'prior', updated: raw.updated, isRef: raw.kind === 'ref' };
   ds.races = (raw.races || []).map((r, i) => baseRace(r, i, insets));
   ds.regions = ds.races;
-  ds.frames = (raw.frames || []).map(f => ({ ts: Date.parse(f.ts), label: f.ts.slice(11, 16), r: f.r, t: f.t || null, n: f.n || null }));
+  // the referendum file never shows numbers before the polls close (test files are flagged "simulated")
+  const hold = ds.isRef && !raw.simulated && Date.now() < COUNT_START;
+  ds.frames = (hold ? [] : raw.frames || []).map(f => ({ ts: Date.parse(f.ts), label: f.ts.slice(11, 16), r: f.r, t: f.t || null, n: f.n || null }));
   ds.lights = [];
   ds.races.forEach((r, ri) => (r.towns || []).forEach((t, ti) => {
     if (t.lon == null) return;

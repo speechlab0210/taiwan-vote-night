@@ -51,6 +51,8 @@ export function makeBoard(env) {
 
   function applyLive(ds, live) {
     if (live && live.ver && live.ver !== ds.def.ver) { ds.mismatch = true; live = null; } else if (live) ds.mismatch = false;
+    // nothing of the real count is shown before the polls close (test files are flagged "simulated")
+    if (live && !live.simulated && Date.now() < Date.parse('2026-11-28T16:00:00+08:00')) live = { ...live, status: 'prior', r: [], el: {}, seats: {} };
     if (live) {
       ds.status = live.status || 'prior'; ds.updated = live.updated || null; ds.warn = live.warn || []; ds.hist = live.hist || [];
       ds.raw.status = ds.status; ds.raw.simulated = !!live.simulated; ds.raw.updated = ds.updated;

@@ -37,6 +37,8 @@ DEFAULT_PREFIX = {"council": "T1", "township": "TD", "rep": "T4", "village": "TV
 SCHEDULE = {"ref_top": (0, 300, 600), "township": (1, 900, 3600), "council": (1, 900, 3600),
             "ref_town": (2, 1200, 3600), "rep": (2, 1800, 5400), "village": (3, 1500, 7200)}
 REF_NO = 22
+COUNT_START = datetime.datetime(2026, 11, 28, 16, 0, 0, tzinfo=TPE)     # polls close; nothing is read or shown before this
+SENTINELS = 6             # pages per kind that are tried while the kind's count pages do not exist yet
 
 try:
     import certifi
@@ -53,7 +55,7 @@ def now():
     return datetime.datetime.now(TPE)
 
 
-def http_get(url, etag=None, timeout=25):
+def http_get(url, etag=None, timeout=12):
     """(status, text, etag). 200, 304 and 404 are normal answers; 403/429 raise Blocked; other trouble raises."""
     req = urllib.request.Request(url, headers={"User-Agent": cec.UA, "Accept-Encoding": "identity"})
     if etag:
@@ -276,8 +278,11 @@ class Recorder:
         self.ref_top, self.ref_towns = ref_units(self.defs["council"])
         self.question = None
         self.done_rounds = 0
+        self.heaps = {}
         self._build_pages()
         self._load_state()
+        # a kind is "open" once one of its count pages has answered; until then only a few sentinel pages are tried
+        self.open = {k: bool(self.started.get(k)) for k in self.defs}
 
     # ---- setup
     def _build_pages(self):
@@ -293,7 +298,9 @@ class Recorder:
             d = self.defs[k]
             for i, r in enumerate(d["races"]):
                 prefix = r.get("p") or DEFAULT_PREFIX[k]
+                step = max(1, len(d["races"]) // SENTINELS)
                 self.pages[f"{k}:{i}"] = {"cls": k, "kind": k, "idx": i, "url": f"{self.a.base_local}/{prefix}/{race_code(d, r)}.html",
+                                          "sentinel": i % step == 0 and i // step < SENTINELS, "n404": 0,
                                           "etag": None, "due": t0 + (0 if k != "village" else 30) + i * 0.001,
                                           "name": d["groups"][r["g"]]["name"] + (d["towns"][r["t"][0]]["name"] if k == "village" else "") + r["name"]}
 
@@ -367,15 +374,24 @@ class Recorder:
         except Exception as e:
             self.stats["err"] += 1
             p["due"] = time.time() + 120
+            p["failed"] = p.get("failed", 0) + 1
             if self.stats["err"] <= 20 or self.stats["err"] % 50 == 0:
                 self.log("FETCH PROBLEM", p["name"], str(e)[:120])
             return
+        p["failed"] = 0
         cls = p["cls"]
         period, slow = SCHEDULE[cls][1], SCHEDULE[cls][2]
         if status == 404:
             self.stats["404"] += 1
-            p["due"] = time.time() + (120 if cls != "village" else 600)
+            p["n404"] = p.get("n404", 0) + 1
+            if p["kind"] != "ref" and not self.open[p["kind"]]:
+                p["due"] = time.time() + 60                     # a sentinel: look again in a minute
+            else:                                               # the kind is open but this page is not there (yet): back off
+                p["due"] = time.time() + min(1800, (120 if cls != "village" else 600) * 2 ** min(4, p["n404"] - 1))
             return
+        p["n404"] = 0
+        if p["kind"] != "ref" and not self.open[p["kind"]]:
+            self.open_kind(p["kind"])
         if status == 304:
             self.stats["same"] += 1
         else:
@@ -393,6 +409,17 @@ class Recorder:
         p["due"] = time.time() + (slow if finished else period)
         if p["kind"] == "ref":
             self.ref_round["top" if cls == "ref_top" else "town"].add(p["key"])
+
+    def open_kind(self, k):
+        self.open[k] = True
+        t = time.time()
+        n = 0
+        for pid, q in self.pages.items():
+            if q["kind"] == k and not q.get("sentinel"):
+                q["due"] = t + n * 0.001
+                heapq.heappush(self.heaps.setdefault(SCHEDULE[q["cls"]][0], []), (q["due"], pid))
+                n += 1
+        self.log(f"count pages of {k} are published — {n + SENTINELS} pages scheduled")
 
     def _finished(self, p):
         if p["kind"] == "ref":
@@ -602,12 +629,28 @@ class Recorder:
         gap = 1.0 / a.rate
         self.fetch_question()
         self.log(f"recorder start: kinds {self.kinds}, pages {len(self.pages)}, rate <= {a.rate}/s, simulated={self.simulated}")
-        heaps = {}
+        heaps = self.heaps
         for pid, p in self.pages.items():
+            if a.init and p["kind"] != "ref":      # --init: only the referendum pages exist before the count starts
+                continue
+            if p["kind"] != "ref" and not self.open[p["kind"]] and not p.get("sentinel"):
+                continue                           # scheduled by open_kind() once the kind's pages exist
             heaps.setdefault(SCHEDULE[p["cls"]][0], []).append((p["due"], pid))
         for h in heaps.values():
             heapq.heapify(h)
-        last_req, next_pub, once_left = 0.0, time.time() + (a.publish if not a.once else 1e12), len(self.pages)
+        if not self.simulated and not a.init and now() < COUNT_START:
+            self.log(f"waiting until {COUNT_START.strftime('%H:%M')} (polls close) before reading anything")
+            while now() < COUNT_START:
+                if self.state_dir and os.path.exists(os.path.join(self.state_dir, "STOP")):
+                    self.log("STOP file found — leaving")
+                    return
+                time.sleep(min(20, max(0.5, (COUNT_START - now()).total_seconds())))
+            t = time.time()
+            for h in heaps.values():               # everything is due from now on, in its original order
+                h[:] = [(t + i * 0.001, pid) for i, (_, pid) in enumerate(sorted(h))]
+                heapq.heapify(h)
+            self.log("polls are closed — starting")
+        last_req, next_pub = 0.0, time.time() + (a.publish if not a.once else 1e12)
         try:
             while True:
                 t = time.time()
@@ -636,11 +679,9 @@ class Recorder:
                     time.sleep(wait)
                 last_req = time.time()
                 self.visit(pid)
-                if not a.once:
-                    p = self.pages[pid]
+                p = self.pages[pid]
+                if not a.once or 0 < p.get("failed", 0) < 3:        # in --once mode a page that failed is tried again, up to 3 times
                     heapq.heappush(heaps[SCHEDULE[p["cls"]][0]], (p["due"], pid))
-                else:
-                    once_left -= 1
         except Blocked as e:
             self.blocked = str(e)
             self.log("BLOCKED —", e, "— stopping; not trying any other way in")
@@ -701,6 +742,8 @@ def main():
     ap.add_argument("--rate", type=float, default=3.0, help="requests per second, at most")
     ap.add_argument("--publish", type=float, default=150, help="seconds between rewrites of the output files")
     ap.add_argument("--once", action="store_true", help="visit every page once, publish, stop")
+    ap.add_argument("--init", action="store_true", help="before the count: read the referendum pages once, write every output file in its 'not started' state, stop")
+    ap.add_argument("--speed", type=float, default=1.0, help="testing only: divide every waiting time by this")
     ap.add_argument("--probe")
     ap.add_argument("--save")
     ap.add_argument("--base-local", default=REAL_LOCAL)
@@ -710,6 +753,13 @@ def main():
         raise SystemExit("--rate above 6 requests a second is not polite to a public site")
     if a.probe:
         return probe(a)
+    if a.init:
+        a.once = True
+    if a.speed != 1.0:
+        if a.base_local == REAL_LOCAL or a.base_ref == REAL_REF:
+            raise SystemExit("--speed is for local test servers only")
+        for k, (prio, period, slow) in list(SCHEDULE.items()):
+            SCHEDULE[k] = (prio, period / a.speed, slow / a.speed)
     Recorder(a).run()
 
 

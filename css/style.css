@@ -22,9 +22,8 @@ h1{font-size:19px;letter-spacing:.06em;margin:0;display:flex;align-items:center;
 .seg button{border:0;background:transparent;padding:6px 11px;border-radius:999px;font-size:13.5px;color:var(--dim);white-space:nowrap}
 .seg button[aria-selected="true"]{background:#e9eeff;color:#0b1020;font-weight:700}
 button.icon{width:32px;height:32px;border-radius:50%;border:1px solid var(--line);background:rgba(255,255,255,.07);font-weight:700;font-style:italic;font-family:Georgia,serif}
-#kinds{display:flex;gap:6px;overflow-x:auto;margin:7px 0 0;padding:1px 1px 2px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
-#kinds::-webkit-scrollbar{display:none}
-#kinds button{flex:0 0 auto;border:1px solid var(--line);background:rgba(255,255,255,.06);border-radius:999px;padding:5px 12px;font-size:13.5px;color:var(--dim);white-space:nowrap}
+#kinds{display:flex;flex-wrap:wrap;gap:5px;margin:7px 0 0;padding:1px}
+#kinds button{flex:0 0 auto;border:1px solid var(--line);background:rgba(255,255,255,.06);border-radius:999px;padding:4px 9px;font-size:13px;color:var(--dim);white-space:nowrap}
 #kinds button[aria-pressed="true"]{background:rgba(233,238,255,.16);border-color:#e9eeff;color:#fff;font-weight:700}
 #summary{margin:6px 2px 4px;font-size:13.5px;color:var(--dim);min-height:20px;font-variant-numeric:tabular-nums}
 #summary b{color:var(--ink);font-size:16px}
@@ -187,7 +186,7 @@ body.present #toast{top:92px}
   .seg{margin-left:0}
   #summary{margin-top:10px}
   #summary{font-size:12.5px;line-height:1.5}
-  #kinds{flex-wrap:wrap;margin-top:10px}
+  #kinds{margin-top:10px}
   #chips{position:fixed;left:18px;top:calc(var(--top-h,196px) + 6px);bottom:16px;width:254px;flex-direction:column;overflow-y:auto;overflow-x:hidden;gap:4px;padding:0 4px 0 0;scrollbar-width:thin}
   .chip{min-width:0;width:100%;display:grid;grid-template-columns:4.4em 1fr;grid-template-areas:"n rope" "n m";column-gap:10px;align-items:center;padding:4px 9px 5px}
   .chip .n{grid-area:n;flex-direction:column;align-items:flex-start;gap:0}
