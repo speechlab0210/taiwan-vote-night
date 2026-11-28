@@ -8,11 +8,14 @@ the national referendum (case 22), councils, township mayors, township represent
   python tools/record_all.py --defs data/2026 --base data/2022.json --probe ref:63000
 
 How it behaves
-  * ONE request at a time, never faster than --rate per second (default 3). Every request is conditional
-    (If-None-Match), so an unchanged page costs the Commission's servers almost nothing.
+  * ONE request at a time, never faster than --rate per second (default 3), over one connection that is kept
+    open. Every request is conditional (If-None-Match); on the night of the count that saved nothing, because
+    the Commission rewrites every page once a minute.
   * Pages are revisited on a schedule: referendum totals every 5 minutes, councils and township mayors
-    every 15, referendum townships every 20, representatives every 30; the 7,781 village-chief pages use
-    whatever is left of the budget, one after another. A race that is fully counted is rarely revisited.
+    every 15, referendum townships and representatives every 30. The village-chief pages (more than seven
+    thousand) are not swept one after another: every 15 minutes the 368 township overview pages are read,
+    and only the villages whose valid votes have moved are fetched, those that show nothing yet first.
+    A race that is fully counted is rarely revisited.
   * Every page is checked against the official candidate list before it is used. A page that fails keeps
     the previous good numbers; nothing is ever guessed or interpolated.
   * HTTP 403 / 429 stops the recorder (it does not try another way in).
@@ -35,12 +38,15 @@ BOARD_KINDS = ("council", "township", "rep", "village")
 DEFAULT_PREFIX = {"council": "T1", "township": "TD", "rep": "T4", "village": "TV"}
 # (priority, seconds between visits while counting, seconds once the race is fully counted)
 SCHEDULE = {"ref_top": (0, 300, 600), "township": (1, 900, 3600), "council": (1, 900, 3600),
-            "ref_town": (2, 1200, 3600), "rep": (2, 1800, 5400), "village": (3, 1500, 7200),
+            "ref_town": (2, 1800, 3600), "rep": (2, 1800, 5400), "village": (3, 1500, 7200),
             # 村里長選舉概況 (one page per township, 368 in all): it lists every village's valid votes, so the
-            # recorder can tell which of the 7,781 village pages have new numbers and fetch those first.
-            "village_idx": (1, 600, 3600)}
+            # recorder can tell which of the 7,776 village pages have new numbers and fetch those first.
+            # (every 15 minutes: at the peak more villages change per round than can be fetched, so looking
+            # more often would only lengthen the queue)
+            "village_idx": (1, 900, 3600)}
 HEARTBEAT = 420           # seconds: an output file is rewritten at least this often while its pages are being read
-TRIGGER_PRIO = 2          # a village page that the overview says has changed is fetched at this priority
+TRIGGER_PRIO = 2          # a village that shows nothing yet but has votes on its overview line is fetched at this priority
+UPDATE_PRIO = 2.5         # a village that already shows numbers and has newer ones waiting: after the above, before the plain sweep
 RETRY_AFTER = 75          # seconds before a village page that is still behind its overview line is asked for again
 REF_NO = 22
 COUNT_START = datetime.datetime(2026, 11, 28, 16, 0, 0, tzinfo=TPE)     # polls close; nothing is read or shown before this
@@ -616,7 +622,7 @@ class Recorder:
             p["due"] = time.time() + 120
             p["failed"] = p.get("failed", 0) + 1
             if p.get("hot"):
-                p["prio_next"] = TRIGGER_PRIO      # a page being chased stays ahead of the sweep
+                p["prio_next"] = p.get("trig_prio", TRIGGER_PRIO)      # a page being chased stays ahead of the sweep
             if self.stats["err"] <= 20 or self.stats["err"] % 50 == 0:
                 self.log("FETCH PROBLEM", p["name"], str(e)[:120])
             return
@@ -673,9 +679,13 @@ class Recorder:
             q = self.pages[f"village:{idx}"]
             if q.get("hot") or q.get("behind"):
                 continue                           # already on its way, or tried four times for this very line
+            # a village that shows nothing yet goes before one whose numbers only need bringing up to date:
+            # at the peak there are more changed villages than requests, and a light that comes on matters more
+            prio = TRIGGER_PRIO if not (row and sum(row[2:]) > 0) else UPDATE_PRIO
             q["hot"] = True
+            q["trig_prio"] = prio
             q["due"] = t + n * 0.001
-            heapq.heappush(self.heaps.setdefault(TRIGGER_PRIO, []), (q["due"], f"village:{idx}"))
+            heapq.heappush(self.heaps.setdefault(prio, []), (q["due"], f"village:{idx}"))
             n += 1
         self.stats["trig"] += n
         return n
@@ -728,7 +738,7 @@ class Recorder:
             if p.get("tries", 0) < 4:
                 p["tries"] = p.get("tries", 0) + 1
                 p["due"] = time.time() + RETRY_AFTER
-                p["prio_next"] = TRIGGER_PRIO
+                p["prio_next"] = p.get("trig_prio", TRIGGER_PRIO)
                 p["hot"] = True
                 self.stats["retry"] += 1
                 return
@@ -980,7 +990,10 @@ class Recorder:
                     self.unpushed = True
                 self._push = None
             if self.unpushed:
-                self._push = subprocess.Popen(["git", "-C", repo, "push", "-q", "origin", "live-all"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                err = open(os.path.join(self.state_dir, "push-errors.log"), "ab") if self.state_dir else subprocess.DEVNULL
+                self._push = subprocess.Popen(["git", "-C", repo, "push", "-q", "origin", "live-all"], stdout=subprocess.DEVNULL, stderr=err)
+                if self.state_dir:
+                    err.close()                    # the child keeps its own handle; what git complains about ends up in the file
                 self.unpushed = False
                 if wait:
                     self._push.wait(timeout=300)
@@ -1035,7 +1048,7 @@ class Recorder:
             # the few sentinel pages of a kind that is not open yet go first, so a restart does not delay that kind
             prio = 0 if (p["kind"] != "ref" and not self.open[p["kind"]]) else SCHEDULE[p["cls"]][0]
             heaps.setdefault(prio, []).append((p["due"], pid))
-        for prio in {v[0] for v in SCHEDULE.values()}:
+        for prio in {v[0] for v in SCHEDULE.values()} | {TRIGGER_PRIO, UPDATE_PRIO}:
             heaps.setdefault(prio, [])
         for h in heaps.values():
             heapq.heapify(h)
