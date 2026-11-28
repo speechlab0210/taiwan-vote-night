@@ -118,7 +118,10 @@ def build_output(defn, frames, status, updated, warnings):
             "光點是鄉鎮市區（368 個），位置是 2022 年該區各村里以票數加權的中心。",
         ] + warnings,
         "races": races,
-        "frames": [{k: f[k] for k in ("ts", "r", "t") if k in f} for f in frames],
+        # a county whose page has not passed the checks yet is published as zeros (never as a guess)
+        "frames": [dict({"ts": f["ts"], "r": [row if row is not None else [0, 0] + [0] * len(defn["races"][ri]["cands"])
+                                              for ri, row in enumerate(f["r"])]},
+                        **({"t": f["t"]} if "t" in f else {})) for f in frames],
     }
 
 
@@ -260,8 +263,10 @@ def main():
         if bad:
             warnings.append(f"最近一次有 {bad} 個縣市的頁面沒通過核對，那幾個縣市暫時維持上一次的數字。")
         if a.out and frames:
-            usable = [f for f in frames if all(x is not None for x in f["r"])]
-            json.dump(build_output(defn, usable, status, stamp.isoformat(timespec="seconds"), warnings),
+            missing = [r["name"] for r, x in zip(races, rows) if x is None]
+            if missing:
+                warnings.append("還沒有取得通過核對的票數的縣市：" + "、".join(missing) + "（畫面上暫時是 0，不代表沒有票）。")
+            json.dump(build_output(defn, frames, status, stamp.isoformat(timespec="seconds"), warnings),
                       open(a.out, "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
             if a.push:
                 git_push(a.push, f"live {stamp.strftime('%H:%M')}: {sum(x[0] for x in rows if x)} / {sum(x[1] for x in rows if x)} stations", state)
