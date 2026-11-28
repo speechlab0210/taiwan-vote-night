@@ -470,6 +470,9 @@ class Recorder:
         self.warn = {k: {} for k in list(self.defs) + ["ref"]}
         self.changes = {k: {} for k in self.defs}
         self.format_seen = {}
+        self._held = set()         # kinds whose elected marks are being held back (logged once)
+        self._final_probe_at = 0.0
+        self.final_seen = False    # the Commission's site has moved on to its "final" stage
         self.reads = {}            # kind -> pages read since that kind's output file was last written
         self.written_at = {}       # kind -> when its output file was last written
         self._saved_at = 0.0       # when the state file was last written in full
@@ -861,8 +864,16 @@ class Recorder:
         if self.warn[k]:
             names = list(self.warn[k].values())
             warn.append(f"有 {len(names)} 個{d['unit']}的頁面沒通過核對，暫時維持上一次的數字：" + "、".join(names[:6]) + ("…" if len(names) > 6 else ""))
+        # Elected marks are recorded as soon as the pages carry them, but they only go out once a person has looked
+        # at the real pages and agreed with how they were read (a file named MARKS-VERIFIED in the state directory).
+        # On the night of the count no page carried a mark, so the reader's rules for them were written blind;
+        # a misread mark would put the word 當選 next to the wrong name with nobody watching.
+        marks_ok = self.simulated or (bool(self.state_dir) and os.path.exists(os.path.join(self.state_dir, "MARKS-VERIFIED")))
+        if self.elected[k] and not marks_ok and k not in self._held:
+            self._held.add(k)
+            self.log(f"elected marks for {k} are recorded but held back ({len(self.elected[k])} races) — create MARKS-VERIFIED in the state directory after checking them")
         doc = {"type": k, "ver": d["ver"], "status": status, "updated": stamp.isoformat(timespec="seconds"), "tot": tot,
-               "r": rows, "el": {str(i): v for i, v in sorted(self.elected[k].items())},
+               "r": rows, "el": {str(i): v for i, v in sorted(self.elected[k].items())} if marks_ok else {},
                "seats": {str(i): v for i, v in sorted(self.seats[k].items())}, "hist": h[-200:], "warn": warn}
         if self.simulated:
             doc["simulated"] = True
@@ -888,6 +899,11 @@ class Recorder:
             if per != next((f["t"] for f in reversed(self.ref_frames) if "t" in f), None):
                 frame["t"] = per               # the page carries the latest township numbers forward, so an unchanged set is not repeated
             self.ref_round["town_fresh"] = False
+        # rounds in a row in which every polling station had reported; counted before the "nothing changed" exit
+        # below, because once the count is complete nothing changes any more and that is exactly the case to count
+        self.done_rounds = self.done_rounds + 1 if n["electors"] and n["done_el"] >= n["electors"] else 0
+        if self.done_rounds == 3:
+            self.dirty.add("ref")              # the status in the output file turns to "done"
         last = self.ref_frames[-1] if self.ref_frames else None
         if last and last["n"] == frame["n"] and last["r"] == frame["r"] and "t" not in frame:
             return
@@ -895,7 +911,6 @@ class Recorder:
         if self.state_dir:
             with open(os.path.join(self.state_dir, "ref-frames.jsonl"), "a", encoding="utf-8") as f:
                 f.write(json.dumps(frame, ensure_ascii=False, separators=(",", ":")) + "\n")
-        self.done_rounds = self.done_rounds + 1 if n["electors"] and n["done_el"] >= n["electors"] else 0
         self.dirty.add("ref")
 
     def ref_doc(self, stamp):
@@ -931,8 +946,29 @@ class Recorder:
             doc["simulated"] = True
         return doc
 
+    def _probe_final(self):
+        """The site has three stages (prior, count, final). The pages about elected candidates (當選人分析, e.g.
+        AT/<county>…) do not exist during the count; when one answers, the final stage has begun and the count
+        pages may start to carry elected marks. Asked for once every ten minutes; written to the log once."""
+        if self.simulated or self.final_seen or time.time() - self._final_probe_at < 600:
+            return
+        self._final_probe_at = time.time()
+        url = f"{self.a.base_local}/AT/63000000000000000.html"
+        try:
+            status, text, _ = http_get(url)
+        except Blocked:
+            raise
+        except Exception:
+            return
+        if status == 200:
+            self.final_seen = True
+            self.raw_buf.append({"url": url, "at": now().isoformat(timespec="seconds"), "html": text})
+            self.log("FINAL STAGE — the elected-candidates pages are published (", url, "); look at the count pages for elected marks")
+
     def publish(self, force=False, final=False):
         stamp = now()
+        if not final:
+            self._probe_final()
         if "ref" in self.kinds and len(self.ref_round["top"]) >= len(self.ref_top):
             self.ref_frame(stamp)
             self.ref_round["top"] = set()
