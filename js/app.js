@@ -46,6 +46,9 @@ const S = {
 };
 const canvas = $('#map'), ctx = canvas.getContext('2d');
 window.__vn = S;   // handy for debugging from the console
+// Animation clock. Normally real time; in "manual" mode (used to capture video frame by frame) it only
+// advances when __vnApi.step(ms) is called, so every captured frame is deterministic.
+const clock = { manual: false, t: 0, now() { return this.manual ? this.t : performance.now(); } };
 const hit = document.createElement('canvas').getContext('2d');
 const sprites = new Map();
 
@@ -210,7 +213,9 @@ function layout() {
   const topH = $('#top').getBoundingClientRect().height, dockH = $('#dock').getBoundingClientRect().height;
   document.documentElement.style.setProperty('--top-h', topH + 'px');
   document.documentElement.style.setProperty('--dock-h', dockH + 'px');
-  const pad = wide ? { l: 290, r: 470, t: 24, b: 24 } : { l: 6, r: 6, t: topH - 6, b: dockH - 4 };
+  const side = document.body.classList.contains('present') && S.side && S.vw >= 900;   // presentation: card on the right
+  const pad = wide ? { l: 290, r: 470, t: 24, b: 24 } : { l: side ? 16 : 6, r: side ? 440 : 6, t: topH - 6, b: dockH - 4 };
+  S.sideCard = side;
   S.pad = pad;
   S.ox = (pad.l + S.vw - pad.r) / 2; S.oy = (pad.t + S.vh - pad.b) / 2;
   const b = CFG.bounds, [x0, y1] = proj(b.lon0, b.lat0), [x1, y0] = proj(b.lon1, b.lat1);
@@ -226,18 +231,22 @@ const toScreen = (x, y) => [(x - S.cam.x) * S.cam.k + S.ox, (y - S.cam.y) * S.ca
 const toWorld = (sx, sy) => [(sx - S.ox) / S.cam.k + S.cam.x, (sy - S.oy) / S.cam.k + S.cam.y];
 function flyTo(target, ms = 900) {
   if (S.reduce) { S.cam = { ...target }; S.dirty = true; return; }
-  S.anim = { from: { ...S.cam }, to: target, t0: performance.now(), ms };
+  S.anim = { from: { ...S.cam }, to: target, t0: clock.now(), ms };
   S.dirty = true;
 }
 function flyToRace(r) {
   const [x0, y0, x1, y1] = r.box, aw = S.vw - S.pad.l - S.pad.r, ah = S.vh - S.pad.t - S.pad.b;
-  const cardH = S.vw >= 1180 ? 0 : Math.min(S.vh * 0.3, 236);
+  const cardH = S.vw >= 1180 || S.sideCard ? 0 : Math.min(S.vh * 0.3, 236);
   const k = clamp(Math.min(aw / Math.max(0.6, (x1 - x0) * 1.35), (ah - cardH) / Math.max(0.6, (y1 - y0) * 1.35)), S.kfit, S.kfit * 14);
   flyTo({ x: (x0 + x1) / 2, y: (y0 + y1) / 2 + (cardH / 2) / k, k });
 }
 
 // ---------- drawing ----------
 function draw(now) {
+  if (!clock.manual) frame(now);
+  requestAnimationFrame(draw);
+}
+function frame(now) {
   const dt = Math.min(0.1, (now - S.lastT) / 1000 || 0.016); S.lastT = now;
   const ds = S.ds, cam = S.cam;
   if (S.anim) {
@@ -261,8 +270,7 @@ function draw(now) {
   }
   if (moving) S.dirty = true;
   if (S.dirty) { S.dirty = false; const t0 = performance.now(); paint(); S.paintMs = (S.paintMs || 0) * 0.9 + (performance.now() - t0) * 0.1; }
-  if (S.uiDirty && (!S.playing || now - (S.lastUI || 0) > 120)) { S.uiDirty = false; S.lastUI = now; renderUI(); }
-  requestAnimationFrame(draw);
+  if (S.uiDirty && (!S.playing || clock.manual || now - (S.lastUI || 0) > 120)) { S.uiDirty = false; S.lastUI = now; renderUI(); }
 }
 
 function paint() {
@@ -390,7 +398,7 @@ function renderUI() {
     ml.className = 'live';
     const stale = !ds.final && ds.raw.status === 'counting' && ds.updated && Date.now() - Date.parse(ds.updated) > 12 * 60000;
     ml.textContent = ds.raw.simulated ? '模擬測試資料｜不是真的開票數字'
-      : !ds.frames.length ? '2026｜還沒開始開票。這裡不放預測，也不放民調'
+      : !ds.frames.length ? (Date.now() >= Date.parse('2026-11-28T16:00:00+08:00') ? '2026｜票數還沒接上。這裡不放預測，也不放民調' : '2026｜還沒開始開票。這裡不放預測，也不放民調')
       : ds.final || ds.raw.status === 'done' ? '2026 開票實錄｜每一格都是當晚實際向中選會網站取得的數字，可以拖時間軸回放'
       : stale ? `注意｜資料從 ${ds.updated.slice(11, 16)} 之後沒有更新，最新票數請看中選會網站`
       : `即時｜每隔幾分鐘向中選會網站取一次資料${ds.updated ? '，最後取得 ' + ds.updated.slice(11, 19) : ''}`;
@@ -464,9 +472,12 @@ function buildCard(r) {
 function renderCard() {
   const ds = S.ds, card = $('#card');
   if (ds.kind === 'frames' && !ds.frames.length) {
-    if (card._key !== 'empty') {
-      card._key = 'empty'; card.hidden = false;
-      card.innerHTML = `<div class="empty"><b>2026 年的票還沒開始開</b>投票到下午 4 點為止。開票開始、而且確認官方資料可以取用之後，這裡才會出現票數。<br>這個網站不做預測，也不放民調。<br><button id="go-demo">先看 2022 年的回放</button></div>`;
+    const started = Date.now() >= Date.parse('2026-11-28T16:00:00+08:00');
+    if (card._key !== 'empty' + started) {
+      card._key = 'empty' + started; card.hidden = false;
+      card.innerHTML = `<div class="empty"><b>${started ? '2026 年的票數還沒有接上' : '2026 年的票還沒開始開'}</b>${started
+        ? '開票已經開始。這裡要先確認官方資料可以取用，才會出現票數；最新票數請看<a href="https://vote.cec.gov.tw/" target="_blank" rel="noopener">中選會網站</a>。'
+        : '投票到下午 4 點為止。開票開始、而且確認官方資料可以取用之後，這裡才會出現票數。'}<br>這個網站不做預測，也不放民調。<br><button id="go-demo">先看 2022 年的回放</button></div>`;
       $('#go-demo').onclick = () => { useDataset('demo'); if (!S.reduce) play(true); };
     }
     return;
@@ -532,7 +543,8 @@ function stories() {
 let toastTimer = 0;
 function toast(tag, text, ms = 7000) {
   const t = $('#toast'); t.innerHTML = `<b>${esc(tag)}</b>${esc(text)}`; t.hidden = false;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+  clearTimeout(toastTimer);
+  if (!clock.manual) toastTimer = setTimeout(() => { t.hidden = true; }, ms);
 }
 function nextStory() {
   const ds = S.ds;
@@ -662,8 +674,28 @@ async function refreshLive() {
   }
 }
 
+// Small scripting surface: lets a presenter (or a screen-recording script) drive the page.
+window.__vnApi = {
+  manual(on) { clock.manual = !!on; clock.t = performance.now(); S.lastT = clock.t; },
+  step(ms) { clock.t += ms; frame(clock.t); },
+  setTau(v) { S.playing = false; setPlayIcon(); S.tau = clamp(v, 0, 1); $('#slider').value = Math.round(S.tau * 1000); evaluate(); },
+  play(fromStart) { play(!!fromStart); },
+  pause() { S.playing = false; setPlayIcon(); },
+  select(code, fly = true) { const i = code == null ? -1 : S.ds.races.findIndex(r => r.code === code); select(i, fly); },
+  story() { nextStory(); },
+  zoomTo(lon, lat, times, ms = 1200) { const [x, y] = proj(lon, lat); flyTo({ x, y, k: S.kfit * times }, ms); },
+  tipFor(county, town, village) {
+    const ds = S.ds, L = ds.lights.find(l => ds.races[l.race].name === county && l.name === village && (!town || (ds.races[l.race].towns[l.town] || {}).name === town));
+    if (!L) return false;
+    const [sx, sy] = toScreen(L.x, L.y); showTip(L, sx, sy); return { sx, sy };
+  },
+  hideTip,
+};
+
 async function main() {
   const q = new URLSearchParams(location.search);
+  if (q.get('present') === '1') document.body.classList.add('present');   // clean layout for projecting / recording
+  if (q.get('side') === '1') { S.side = true; document.body.classList.add('side'); }
   layout();
   requestAnimationFrame(draw);
   const [topo, demoRaw, liveRaw] = await Promise.all([
@@ -671,7 +703,11 @@ async function main() {
   S.sets.demo = normalizeDemo(demoRaw);
   S.sets.live = normalizeLive(liveRaw);
   S.geo = decodeCounties(topo, demoRaw.insets || {});
-  const want = q.get('d') === '2022' ? 'demo' : q.get('d') === '2026' ? 'live' : (S.sets.live.frames.length ? 'live' : 'demo');
+  // On election day itself the page opens on the 2026 tab even before there are numbers: a neutral, empty page.
+  // Seeing the 2022 replay (which names that year's candidates) then takes one deliberate tap.
+  const electionDay = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10) === '2026-11-28';
+  const want = q.get('d') === '2022' ? 'demo' : q.get('d') === '2026' ? 'live' : (S.sets.live.frames.length || electionDay ? 'live' : 'demo');
+  setInterval(() => { S.uiDirty = true; }, 30000);
   useDataset(want);
   layout();
   if (q.has('p')) { S.tau = clamp(parseFloat(q.get('p')) || 0, 0, 1); $('#slider').value = Math.round(S.tau * 1000); evaluate(); }

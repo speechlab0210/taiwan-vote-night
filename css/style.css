@@ -118,8 +118,19 @@ dialog#about .close{position:sticky;float:right;top:0;border:0;background:transp
 .legend-row i{display:inline-block;border-radius:50%}
 .empty{padding:14px 4px;text-align:center;color:#dbe2f8}
 .empty b{display:block;font-size:17px;margin-bottom:6px}
+.empty a{color:#9db8ff}
 .empty button{margin-top:10px;border:1px solid rgba(190,210,255,.6);background:rgba(255,255,255,.12);border-radius:999px;padding:8px 16px}
 
+/* ?present=1 : a clean layout for projecting or screen recording — only the map, the totals, the time axis,
+   the selected county card and the source line stay on screen. */
+body.present #chips,body.present .row.btns,body.present #btn-about,body.present .seg,body.present #card .x,body.present details.more{display:none}
+@media (min-width:900px){
+  body.present.side #card{left:auto;right:28px;top:104px;bottom:auto;width:392px;transform:none;max-height:none}
+  body.present.side #toast{left:auto;right:28px;top:292px;transform:none;width:392px;max-width:none}
+}
+body.present #summary{font-size:15px;margin-top:8px}
+body.present #summary b{font-size:22px}
+body.present #toast{top:92px}
 @media (min-width:700px) and (max-width:1179px){
   #top .bar,#summary,#chips{max-width:760px;margin-left:auto;margin-right:auto}
   #dock{left:50%;right:auto;transform:translateX(-50%);width:min(760px,100vw)}
