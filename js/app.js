@@ -163,8 +163,12 @@ function normalizeLive(raw) {
   // order lights by their latest total so small ones stay on top
   const lastT = ds.frames.length ? ds.frames[ds.frames.length - 1].t : null;
   if (lastT) for (const L of ds.lights) { const v = lastT[L.race] && lastT[L.race][L.town]; L.tot = v ? v.reduce((a, b) => a + b, 0) : 0; }
-  ds.lights.sort((a, b) => b.tot - a.tot);
   finishRaces(ds);
+  for (const r of ds.races) {
+    const row = ds.frames.length ? ds.frames[ds.frames.length - 1].r[r.i] : null;
+    ds.lights.push({ race: r.i, town: -1, x: r.cx, y: r.cy, name: r.name, stations: 0, votes: new Array(r.n).fill(0), tot: row ? row.slice(2).reduce((a, b) => a + b, 0) : 0, lead: 0, cv: null, tv: 0, dv: 0, flash: 0, level: '縣市' });
+  }
+  ds.lights.sort((a, b) => b.tot - a.tot);
   return ds;
 }
 
@@ -194,7 +198,9 @@ function evaluate() {
       r.cur.counted = r.cur.votes.reduce((a, b) => a + b, 0);
     });
     for (const L of ds.lights) {
-      const v = f && f.t && f.t[L.race] ? f.t[L.race][L.town] : null;
+      // until the first town sweep has arrived, each county is one light (county total); afterwards the towns take over
+      const v = L.town < 0 ? (f && !f.t && f.r[L.race] ? f.r[L.race].slice(2) : null)
+        : (f && f.t && f.t[L.race] ? f.t[L.race][L.town] : null);
       let tot = 0, lead = 0;
       if (v) v.forEach((x, i) => { tot += x; if (x > v[lead]) lead = i; });
       if (tot > 0 && L.tv === 0) L.flash = 1;
@@ -440,7 +446,7 @@ function buildCard(r) {
   const ds = S.ds, card = $('#card'), [sa, sb] = sides(r), ref = refVotes(r);
   const order = r.cands.map((_, i) => i).sort((x, y) => ref[y] - ref[x] || x - y);
   const byTown = new Map();
-  for (const L of ds.lights) { if (L.race !== r.i) continue; let a = byTown.get(L.town); if (!a) byTown.set(L.town, a = []); a.push(L); }
+  for (const L of ds.lights) { if (L.race !== r.i || L.town < 0) continue; let a = byTown.get(L.town); if (!a) byTown.set(L.town, a = []); a.push(L); }
   const towns = [...byTown.entries()].map(([ti, ls]) => ({ ti, ls, name: r.towns[ti] ? r.towns[ti].name : '', size: ls.reduce((s, L) => s + L.tot, 0) }))
     .sort((a, b) => b.size - a.size);
   const open = S.cardOpen == null ? S.vw >= 1180 : S.cardOpen;
@@ -570,7 +576,7 @@ function nearestLight(sx, sy, maxPx) {
 function showTip(L, sx, sy) {
   const r = S.ds.races[L.race], v = L.cv || L.votes, [a, b] = topTwo(r, v), tip = $('#tip');
   const town = r.towns[L.town] ? r.towns[L.town].name : '';
-  const place = L.level === '村里' ? `${r.name}${town}${L.name}` : `${r.name}${L.name}`;
+  const place = L.level === '村里' ? `${r.name}${town}${L.name}` : L.town < 0 ? r.name : `${r.name}${L.name}`;
   tip.innerHTML = `<b>${esc(place)}</b><span><i style="color:${r.colors[a]}">●</i> ${esc(r.cands[a].name)} ${fmt(v[a])}</span>${b >= 0 ? `<span><i style="color:${r.colors[b]}">●</i> ${esc(r.cands[b].name)} ${fmt(v[b])}</span>` : ''}<span style="color:#9aa6c4">這個${L.level}的有效票 ${fmt(L.tv)}</span>`;
   tip.hidden = false;
   const w = tip.offsetWidth, h = tip.offsetHeight;
