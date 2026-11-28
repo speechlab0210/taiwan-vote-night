@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>開票夜景｜看台灣一村一里亮起來</title>
+<meta name="description" content="把台灣選舉開票畫成一張夜景：每個光點是一個村里，光點面積等於開出的票數，顏色是當地最高票候選人的政黨。可以拖時間軸回放。非官方呈現，資料來源為中央選舉委員會。">
+<meta name="theme-color" content="#05070d">
+<meta property="og:title" content="開票夜景｜看台灣一村一里亮起來">
+<meta property="og:description" content="每個光點是一個村里，面積等於票數。拖時間軸，看台灣亮起來。非官方呈現，資料來源：中央選舉委員會。">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2305070d'/%3E%3Ccircle cx='24' cy='26' r='9' fill='%234f8cff'/%3E%3Ccircle cx='40' cy='38' r='12' fill='%2334d17a'/%3E%3Ccircle cx='44' cy='18' r='4' fill='%23e4e4e7'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<canvas id="map" aria-label="台灣開票夜景地圖：每個光點代表一個地區開出的票" role="img"></canvas>
+
+<header id="top">
+  <div class="bar">
+    <h1><span class="logo" aria-hidden="true"></span>開票夜景</h1>
+    <div class="seg" role="tablist" aria-label="選擇資料">
+      <button id="tab-live" role="tab" aria-selected="false">2026 今晚</button>
+      <button id="tab-demo" role="tab" aria-selected="true">2022 回放</button>
+    </div>
+    <button id="btn-about" class="icon" aria-label="說明與資料來源">i</button>
+  </div>
+  <div id="summary" aria-live="polite"></div>
+  <div id="chips" aria-label="各縣市目前前兩名的差距"></div>
+</header>
+
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<div id="tip" hidden></div>
+<div id="splash"><div><b>開票夜景</b><span>每一個光點，是一個村里開出來的票</span></div></div>
+
+<section id="card" hidden aria-live="polite"></section>
+
+<footer id="dock">
+  <div id="modeline"></div>
+  <div class="row">
+    <button id="btn-play" class="round" aria-label="播放">▶</button>
+    <input id="slider" type="range" min="0" max="1000" value="0" aria-label="開票進度時間軸">
+    <output id="clock"></output>
+  </div>
+  <div class="row btns">
+    <button id="btn-story">✨ 帶我去看有故事的地方</button>
+    <button id="btn-home">全台</button>
+    <button id="btn-legend">圖例</button>
+  </div>
+  <div id="srcline"></div>
+</footer>
+
+<dialog id="about">
+  <form method="dialog"><button class="close" aria-label="關閉">×</button></form>
+  <div id="about-body"></div>
+</dialog>
+
+<noscript>這個網頁需要 JavaScript 才能畫出地圖。資料來源：中央選舉委員會。</noscript>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
