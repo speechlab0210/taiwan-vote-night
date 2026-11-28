@@ -39,6 +39,7 @@ button.icon{width:32px;height:32px;border-radius:50%;border:1px solid var(--line
   background:linear-gradient(0deg,rgba(5,7,13,.96) 0%,rgba(5,7,13,.86) 75%,rgba(5,7,13,0) 100%)}
 #modeline{font-size:12.5px;color:#ffd9a0;margin-bottom:4px;min-height:17px}
 #modeline.live{color:#a7f3d0}
+#modeline.warn{color:#ffb4a8;font-weight:700}
 .row{display:flex;align-items:center;gap:10px}
 .row.btns{margin-top:6px;gap:8px}
 .row.btns button{border:1px solid var(--line);background:rgba(255,255,255,.08);border-radius:999px;padding:8px 13px;font-size:14px;white-space:nowrap}

@@ -388,9 +388,13 @@ function renderUI() {
     const fi = frameIndex(ds), f = fi >= 0 ? ds.frames[fi] : null, latest = fi === ds.frames.length - 1;
     $('#clock').textContent = f ? f.label + (latest ? '（最新）' : '') : '';
     ml.className = 'live';
-    ml.textContent = !ds.frames.length ? '2026｜還沒開始開票。這裡不放預測，也不放民調'
-      : ds.final ? '2026 開票實錄｜每一格都是當晚實際向中選會網站取得的數字，可以拖時間軸回放'
+    const stale = !ds.final && ds.raw.status === 'counting' && ds.updated && Date.now() - Date.parse(ds.updated) > 12 * 60000;
+    ml.textContent = ds.raw.simulated ? '模擬測試資料｜不是真的開票數字'
+      : !ds.frames.length ? '2026｜還沒開始開票。這裡不放預測，也不放民調'
+      : ds.final || ds.raw.status === 'done' ? '2026 開票實錄｜每一格都是當晚實際向中選會網站取得的數字，可以拖時間軸回放'
+      : stale ? `注意｜資料從 ${ds.updated.slice(11, 16)} 之後沒有更新，最新票數請看中選會網站`
       : `即時｜每隔幾分鐘向中選會網站取一次資料${ds.updated ? '，最後取得 ' + ds.updated.slice(11, 19) : ''}`;
+    ml.classList.toggle('warn', !!stale || !!ds.raw.simulated);
   } else {
     $('#clock').textContent = S.tau >= 0.9995 ? '最終結果' : `示範 ${Math.round(S.tau * 100)}%`;
     ml.className = '';
@@ -476,7 +480,8 @@ function renderCard() {
   E.va.textContent = fmt(va); if (E.vb) E.vb.textContent = fmt(vb);
   E.ra.style.width = pos + '%'; E.rb.style.width = (100 - pos) + '%'; E.knot.style.left = pos + '%';
   E.gap.innerHTML = !m ? '還沒有票開出來' : m.tie ? '目前平手' : `<b>${esc(r.cands[m.a].name)}</b> ${done ? '多' : '領先'} <b>${fmt(m.gap)}</b> 票（差 ${m.pp.toFixed(1)} 個百分點）`;
-  const showElected = done && ds.final;
+  const official = ds.final || !!ds.raw.electedMarks;      // "當選" only when the Commission's own data marks it
+  const showElected = done && official;
   E.wa.hidden = !(showElected && r.cands[sa].elected); if (E.wb) E.wb.hidden = !(showElected && r.cands[sb].elected);
   for (const row of E.rows) { row.v.textContent = fmt(r.cur.votes[row.i]); row.p.textContent = pct1(r.cur.votes[row.i], r.cur.counted) + '%'; row.tag.hidden = !(showElected && r.cands[row.i].elected); }
   E.towns.forEach((t, k) => {
@@ -489,7 +494,7 @@ function renderCard() {
     el.d.textContent = !s2 ? '尚未開出' : a === b ? '平手' : `${(a > b ? r.cands[sa].name : r.cands[sb].name).slice(0, 3)} +${fmt(Math.abs(a - b))}`;
   });
   const turnout = done && r.electors && r.ballots ? `投票率 ${pct1(r.ballots, r.electors)}%（投票數 ${fmt(r.ballots)}／選舉人數 ${fmt(r.electors)}）。` : '';
-  E.meta.textContent = turnout + (r.note || '') + (done && !ds.final ? '票數開完不等於當選，當選名單以中選會公告為準。' : '');
+  E.meta.textContent = turnout + (r.note || '') + (done && !official ? '票數開完不等於當選，當選名單以中選會公告為準。' : '');
 }
 
 function select(i, fly) {
@@ -605,7 +610,10 @@ function play(fromStart) {
 async function loadLive() {
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 6000);
   try {
-    const res = await fetch(CFG.liveUrl + '?t=' + Math.floor(Date.now() / 60000), { signal: ctl.signal, cache: 'no-store' });
+    // developers can point a local copy at a test file (only on localhost, only inside _dev/)
+    const dev = new URLSearchParams(location.search).get('live');
+    const local = ['localhost', '127.0.0.1'].includes(location.hostname) && dev && /^_dev\/[\w.-]+\.json$/.test(dev);
+    const res = await fetch(local ? dev : CFG.liveUrl + '?t=' + Math.floor(Date.now() / 60000), { signal: ctl.signal, cache: 'no-store' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     return await res.json();
   } catch (e) {
