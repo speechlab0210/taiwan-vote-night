@@ -144,10 +144,15 @@ def parse_votes(fragment):
                 continue
             votes = _num(r[i_votes])
             mark = r[i_mark].strip() if 0 <= i_mark < len(r) else ""
-            cands.append({"no": int(_num(r[i_no])), "name": r[i_name], "party": r[i_party] if 0 <= i_party < len(r) else "",
+            # the page seen at 16:01 has no 當選 column; if a mark later shows up inside the number or name cell
+            # (◎ / * …) it is recorded as the Commission's mark and removed from the name
+            inline = "".join(ch for ch in (r[i_no] + r[i_name]) if ch in "◎＊*★☆●○✓√")
+            cands.append({"no": int(_num(r[i_no])), "name": clean_name(r[i_name]) if inline else r[i_name],
+                          "party": r[i_party] if 0 <= i_party < len(r) else "",
                           "votes": int(votes) if votes is not None else 0,
                           "pct": _num(r[i_pct]) if 0 <= i_pct < len(r) else None,
-                          "elected": bool(mark) and mark not in ("-", "－", "否")})
+                          "elected": (bool(mark) and mark not in ("-", "－", "否")) or bool(inline),
+                          "mark": mark or inline})
         if cands:
             prog = find_progress(p["text"])
             return {"cands": cands, "done": prog[0], "total": prog[1], "time": find_time(p["text"]), "title": p["title"],
@@ -157,7 +162,8 @@ def parse_votes(fragment):
 
 def find_progress(text):
     """(done, total) polling stations reported, from phrases such as '投開票所數 已送/應送: 12/1,755'."""
-    for pat in (r"已送\s*[/／]\s*應送\s*[:：]?\s*([\d,]+)\s*[/／]\s*([\d,]+)",
+    for pat in (r"已送投票所數\s*[/／]\s*總投票所數\s*[:：]?\s*([\d,]+)\s*[/／]\s*([\d,]+)",   # 2026 pages (seen 16:01)
+                r"已送\s*[/／]\s*應送\s*[:：]?\s*([\d,]+)\s*[/／]\s*([\d,]+)",
                 r"投開票所數[^\d]{0,20}([\d,]+)\s*[/／]\s*([\d,]+)",
                 r"已完成[^\d]{0,12}([\d,]+)[^\d]{1,12}(?:總|應)[^\d]{0,12}([\d,]+)"):
         m = re.search(pat, text)
@@ -167,8 +173,17 @@ def find_progress(text):
 
 
 def find_time(text):
-    m = re.search(r"(\d{2,4}[/-]\d{1,2}[/-]\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?)", text) or re.search(r"(\d{1,2}:\d{2}:\d{2})", text)
+    m = (re.search(r"資料更新時間\s*[:：]?\s*(\d{1,2}/\d{1,2}\s+\d{1,2}:\d{2})", text)          # 2026 pages: "資料更新時間: 11/28 16:03"
+         or re.search(r"(\d{2,4}[/-]\d{1,2}[/-]\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?)", text) or re.search(r"(\d{1,2}:\d{2}:\d{2})", text))
     return m.group(1) if m else None
+
+
+MARKS = "◎＊*★☆●○✓√!！?？"
+
+
+def clean_name(s):
+    """Candidate name without spaces or any elected/tie mark that a page may attach to it."""
+    return "".join(ch for ch in (s or "") if ch not in MARKS and not ch.isspace())
 
 
 def load_tree(path=None):

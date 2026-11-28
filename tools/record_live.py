@@ -52,7 +52,7 @@ def check_page(parsed, roster):
         return None, problems
     votes = []
     for no in sorted(want):
-        if got[no]["name"].replace(" ", "") != want[no]["name"].replace(" ", ""):
+        if cec.clean_name(got[no]["name"]) != cec.clean_name(want[no]["name"]):
             problems.append(f"name differs for no.{no}: page {got[no]['name']!r} vs official {want[no]['name']!r}")
         v = got[no]["votes"]
         if not isinstance(v, int) or v < 0:
@@ -112,6 +112,7 @@ def build_output(defn, frames, status, updated, warnings):
         "id": defn["id"], "title": defn["title"], "date": defn["date"], "final": False, "status": status,
         "updated": updated, "insets": defn["insets"], "source": defn["source"],
         "electedMarks": bool(last and last.get("e") and any(any(x) for x in last["e"] if x)),
+        "sourceTime": next((f["src"] for f in reversed(frames) if f.get("src")), None),
         "notes": [
             "票數是每隔幾分鐘向中選會計票資訊查詢網站取得的，取得時間寫在畫面上；不是官方網站，以中選會公告為準。",
             "每一格時間軸都是當時實際取得的數字，沒有內插，也沒有預測。",
@@ -121,7 +122,7 @@ def build_output(defn, frames, status, updated, warnings):
         # a county whose page has not passed the checks yet is published as zeros (never as a guess)
         "frames": [dict({"ts": f["ts"], "r": [row if row is not None else [0, 0] + [0] * len(defn["races"][ri]["cands"])
                                               for ri, row in enumerate(f["r"])]},
-                        **({"t": f["t"]} if "t" in f else {})) for f in frames],
+                        **({"t": f["t"]} if "t" in f else {}), **({"src": f["src"]} if f.get("src") else {})) for f in frames],
     }
 
 
@@ -206,7 +207,7 @@ def main():
                 break
             time.sleep(max(5, 60 - (time.time() - t0)))
             continue
-        rows, erow, bad = [], [], 0
+        rows, erow, bad, src_times = [], [], 0, []
         for r in races:
             kind, parsed = county.get((r["code"], "000"), ("missing", None))
             prev = last_good[r["code"]]
@@ -225,6 +226,8 @@ def main():
                     log(state, "NOTE votes went down", r["name"], prev[2:], "->", votes)
                 rows.append(row)
                 erow.append([1 if c["elected"] else 0 for c in sorted(parsed["cands"], key=lambda c: c["no"])])
+                if parsed.get("time"):
+                    src_times.append(parsed["time"])
                 last_good[r["code"]] = row
             else:
                 if kind == "error":
@@ -232,6 +235,8 @@ def main():
                 rows.append(prev)
                 erow.append(None)
         frame = {"ts": stamp.isoformat(timespec="seconds"), "r": rows, "e": erow}
+        if src_times:
+            frame["src"] = max(src_times)      # the pages' own 資料更新時間, e.g. "11/28 16:07"
         if any(x is not None for x in rows):
             if cycle % TOWN_EVERY == 1 or a.once:
                 town, _, terr = fetch_round(races, "town", etags, raw)
