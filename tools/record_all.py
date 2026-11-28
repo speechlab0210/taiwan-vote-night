@@ -1011,9 +1011,9 @@ class Recorder:
         for cls in ("council", "township", "rep", "ref_town", "village_idx"):
             ps = sorted((p for p in self.pages.values() if p["cls"] == cls and (p["kind"] == "ref" or self.open.get(p["kind"]))), key=lambda p: p["due"])
             period = SCHEDULE[cls][1]
-            if len(ps) < 10 or ps[-1]["due"] - ps[0]["due"] > 0.6 * period:
+            if len(ps) < 10:
                 continue
-            for i, p in enumerate(ps):
+            for i, p in enumerate(ps):          # in the order they were due, so each page keeps roughly its own turn
                 p["due"] = t + period * i / len(ps)
             moved.append(f"{cls} {len(ps)}")
         if moved:
